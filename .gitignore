@@ -11,3 +11,7 @@ offReserved*.json
 placeholder.txt
 .DS_Store
 last_update*
+# helpers/json_store.py artifacts
+*.json.lock
+.*.json.*.tmp
+*.json.corrupt-*

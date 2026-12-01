@@ -6,7 +6,6 @@ Node watcher that monitors nodes.json and automatically:
 3. Adds repeaters to removedNodes.json if they haven't been seen in over 14 days
 """
 
-import json
 import os
 import logging
 import time
@@ -14,6 +13,7 @@ from datetime import datetime
 from typing import Set, Dict, Optional
 
 from helpers.config_utils import load_config
+from helpers.json_store import JsonStoreError, read_json, update_json
 
 # Initialize logging
 logging.basicConfig(
@@ -45,312 +45,19 @@ class NodeWatcher:
         self.processed_lines = 0
 
     def load_nodes(self) -> Optional[Dict]:
-        """Load nodes.json and return the data"""
-        # Retry logic to handle race conditions when file is being written
-        max_retries = 3
-        retry_delay = 0.5  # seconds
-
-        for attempt in range(max_retries):
-            try:
-                if not os.path.exists(self.nodes_file):
-                    logger.warning(f"{self.nodes_file} not found")
-                    return None
-
-                # Check if file is empty before trying to parse
-                if os.path.getsize(self.nodes_file) == 0:
-                    if attempt < max_retries - 1:
-                        logger.debug(f"{self.nodes_file} is empty, retrying in {retry_delay}s...")
-                        time.sleep(retry_delay)
-                        continue
-                    else:
-                        logger.warning(f"{self.nodes_file} is empty after {max_retries} attempts")
-                        return None
-
-                with open(self.nodes_file, 'r') as f:
-                    content = f.read().strip()
-                    if not content:
-                        if attempt < max_retries - 1:
-                            logger.debug(f"{self.nodes_file} appears empty, retrying in {retry_delay}s...")
-                            time.sleep(retry_delay)
-                            continue
-                        else:
-                            logger.warning(f"{self.nodes_file} is empty after {max_retries} attempts")
-                            return None
-
-                    # Parse JSON from content string
-                    return json.loads(content)
-
-            except json.JSONDecodeError as e:
-                if attempt < max_retries - 1:
-                    logger.debug(f"Error parsing {self.nodes_file} (attempt {attempt + 1}/{max_retries}), retrying in {retry_delay}s: {e}")
-                    time.sleep(retry_delay)
-                    continue
-                else:
-                    logger.error(f"Error parsing {self.nodes_file}: {e}")
-                    return None
-            except Exception as e:
-                if attempt < max_retries - 1:
-                    logger.debug(f"Error loading {self.nodes_file} (attempt {attempt + 1}/{max_retries}), retrying in {retry_delay}s: {e}")
-                    time.sleep(retry_delay)
-                    continue
-                else:
-                    logger.error(f"Error loading {self.nodes_file}: {e}")
-                    return None
-
-        # Fallback (should never reach here)
-        return None
-
-    def load_reserved_nodes(self) -> Optional[Dict]:
-        """Load reservedNodes.json and return the data"""
-        # Retry logic to handle race conditions when file is being written
-        max_retries = 3
-        retry_delay = 0.5  # seconds
-
-        for attempt in range(max_retries):
-            try:
-                if not os.path.exists(self.reserved_nodes_file):
-                    logger.debug(f"{self.reserved_nodes_file} not found")
-                    return {
-                        "timestamp": datetime.now().isoformat(),
-                        "data": []
-                    }
-
-                # Check if file is empty before trying to parse
-                if os.path.getsize(self.reserved_nodes_file) == 0:
-                    if attempt < max_retries - 1:
-                        logger.debug(f"{self.reserved_nodes_file} is empty, retrying in {retry_delay}s...")
-                        time.sleep(retry_delay)
-                        continue
-                    else:
-                        logger.debug(f"{self.reserved_nodes_file} is empty after {max_retries} attempts")
-                        return {
-                            "timestamp": datetime.now().isoformat(),
-                            "data": []
-                        }
-
-                with open(self.reserved_nodes_file, 'r') as f:
-                    content = f.read().strip()
-                    if not content:
-                        if attempt < max_retries - 1:
-                            logger.debug(f"{self.reserved_nodes_file} appears empty, retrying in {retry_delay}s...")
-                            time.sleep(retry_delay)
-                            continue
-                        else:
-                            logger.debug(f"{self.reserved_nodes_file} is empty after {max_retries} attempts")
-                            return {
-                                "timestamp": datetime.now().isoformat(),
-                                "data": []
-                            }
-
-                    # Parse JSON from content string (not file handle)
-                    return json.loads(content)
-
-            except json.JSONDecodeError as e:
-                if attempt < max_retries - 1:
-                    logger.debug(f"Error parsing {self.reserved_nodes_file} (attempt {attempt + 1}/{max_retries}), retrying in {retry_delay}s: {e}")
-                    time.sleep(retry_delay)
-                    continue
-                else:
-                    logger.error(f"Error parsing {self.reserved_nodes_file}: {e}")
-                    return {
-                        "timestamp": datetime.now().isoformat(),
-                        "data": []
-                    }
-            except Exception as e:
-                if attempt < max_retries - 1:
-                    logger.debug(f"Error loading {self.reserved_nodes_file} (attempt {attempt + 1}/{max_retries}), retrying in {retry_delay}s: {e}")
-                    time.sleep(retry_delay)
-                    continue
-                else:
-                    logger.error(f"Error loading {self.reserved_nodes_file}: {e}")
-                    return {
-                        "timestamp": datetime.now().isoformat(),
-                        "data": []
-                    }
-
-        # Fallback (should never reach here)
-        return {
-            "timestamp": datetime.now().isoformat(),
-            "data": []
-        }
-
-    def save_reserved_nodes(self, data: Dict):
-        """Save reservedNodes.json"""
+        """Load nodes.json (read-only). Returns None if missing or unreadable."""
         try:
-            data["timestamp"] = datetime.now().isoformat()
-            with open(self.reserved_nodes_file, 'w') as f:
-                json.dump(data, f, indent=2)
-            logger.info(f"Updated {self.reserved_nodes_file}")
-        except Exception as e:
-            logger.error(f"Error saving {self.reserved_nodes_file}: {e}")
+            data = read_json(self.nodes_file, default=None)
+        except JsonStoreError as e:
+            logger.error(str(e))
+            return None
+        if data is None:
+            logger.warning(f"{self.nodes_file} not found or empty")
+        return data
 
-    def load_off_reserved_nodes(self) -> Optional[Dict]:
-        """Load offReserved.json and return the data"""
-        # Retry logic to handle race conditions when file is being written
-        max_retries = 3
-        retry_delay = 0.5  # seconds
-
-        for attempt in range(max_retries):
-            try:
-                if not os.path.exists(self.off_reserved_nodes_file):
-                    logger.debug(f"{self.off_reserved_nodes_file} not found")
-                    return {
-                        "timestamp": datetime.now().isoformat(),
-                        "data": []
-                    }
-
-                # Check if file is empty before trying to parse
-                if os.path.getsize(self.off_reserved_nodes_file) == 0:
-                    if attempt < max_retries - 1:
-                        logger.debug(f"{self.off_reserved_nodes_file} is empty, retrying in {retry_delay}s...")
-                        time.sleep(retry_delay)
-                        continue
-                    else:
-                        logger.debug(f"{self.off_reserved_nodes_file} is empty after {max_retries} attempts")
-                        return {
-                            "timestamp": datetime.now().isoformat(),
-                            "data": []
-                        }
-
-                with open(self.off_reserved_nodes_file, 'r') as f:
-                    content = f.read().strip()
-                    if not content:
-                        if attempt < max_retries - 1:
-                            logger.debug(f"{self.off_reserved_nodes_file} appears empty, retrying in {retry_delay}s...")
-                            time.sleep(retry_delay)
-                            continue
-                        else:
-                            logger.debug(f"{self.off_reserved_nodes_file} is empty after {max_retries} attempts")
-                            return {
-                                "timestamp": datetime.now().isoformat(),
-                                "data": []
-                            }
-
-                    # Parse JSON from content string
-                    return json.loads(content)
-
-            except json.JSONDecodeError as e:
-                if attempt < max_retries - 1:
-                    logger.debug(f"Error parsing {self.off_reserved_nodes_file} (attempt {attempt + 1}/{max_retries}), retrying in {retry_delay}s: {e}")
-                    time.sleep(retry_delay)
-                    continue
-                else:
-                    logger.error(f"Error parsing {self.off_reserved_nodes_file}: {e}")
-                    return {
-                        "timestamp": datetime.now().isoformat(),
-                        "data": []
-                    }
-            except Exception as e:
-                if attempt < max_retries - 1:
-                    logger.debug(f"Error loading {self.off_reserved_nodes_file} (attempt {attempt + 1}/{max_retries}), retrying in {retry_delay}s: {e}")
-                    time.sleep(retry_delay)
-                    continue
-                else:
-                    logger.error(f"Error loading {self.off_reserved_nodes_file}: {e}")
-                    return {
-                        "timestamp": datetime.now().isoformat(),
-                        "data": []
-                    }
-
-        # Fallback (should never reach here)
-        return {
-            "timestamp": datetime.now().isoformat(),
-            "data": []
-        }
-
-    def save_off_reserved_nodes(self, data: Dict):
-        """Save offReserved.json"""
-        try:
-            data["timestamp"] = datetime.now().isoformat()
-            with open(self.off_reserved_nodes_file, 'w') as f:
-                json.dump(data, f, indent=2)
-            logger.info(f"Updated {self.off_reserved_nodes_file}")
-        except Exception as e:
-            logger.error(f"Error saving {self.off_reserved_nodes_file}: {e}")
-
-    def load_removed_nodes(self) -> Optional[Dict]:
-        """Load removedNodes.json and return the data"""
-        # Retry logic to handle race conditions when file is being written
-        max_retries = 3
-        retry_delay = 0.5  # seconds
-
-        for attempt in range(max_retries):
-            try:
-                if not os.path.exists(self.removed_nodes_file):
-                    logger.debug(f"{self.removed_nodes_file} not found")
-                    return {
-                        "timestamp": datetime.now().isoformat(),
-                        "data": []
-                    }
-
-                # Check if file is empty before trying to parse
-                if os.path.getsize(self.removed_nodes_file) == 0:
-                    if attempt < max_retries - 1:
-                        logger.debug(f"{self.removed_nodes_file} is empty, retrying in {retry_delay}s...")
-                        time.sleep(retry_delay)
-                        continue
-                    else:
-                        logger.debug(f"{self.removed_nodes_file} is empty after {max_retries} attempts")
-                        return {
-                            "timestamp": datetime.now().isoformat(),
-                            "data": []
-                        }
-
-                with open(self.removed_nodes_file, 'r') as f:
-                    content = f.read().strip()
-                    if not content:
-                        if attempt < max_retries - 1:
-                            logger.debug(f"{self.removed_nodes_file} appears empty, retrying in {retry_delay}s...")
-                            time.sleep(retry_delay)
-                            continue
-                        else:
-                            logger.debug(f"{self.removed_nodes_file} is empty after {max_retries} attempts")
-                            return {
-                                "timestamp": datetime.now().isoformat(),
-                                "data": []
-                            }
-
-                    # Parse JSON from content string (not file handle)
-                    return json.loads(content)
-
-            except json.JSONDecodeError as e:
-                if attempt < max_retries - 1:
-                    logger.debug(f"Error parsing {self.removed_nodes_file} (attempt {attempt + 1}/{max_retries}), retrying in {retry_delay}s: {e}")
-                    time.sleep(retry_delay)
-                    continue
-                else:
-                    logger.error(f"Error parsing {self.removed_nodes_file}: {e}")
-                    return {
-                        "timestamp": datetime.now().isoformat(),
-                        "data": []
-                    }
-            except Exception as e:
-                if attempt < max_retries - 1:
-                    logger.debug(f"Error loading {self.removed_nodes_file} (attempt {attempt + 1}/{max_retries}), retrying in {retry_delay}s: {e}")
-                    time.sleep(retry_delay)
-                    continue
-                else:
-                    logger.error(f"Error loading {self.removed_nodes_file}: {e}")
-                    return {
-                        "timestamp": datetime.now().isoformat(),
-                        "data": []
-                    }
-
-        # Fallback (should never reach here)
-        return {
-            "timestamp": datetime.now().isoformat(),
-            "data": []
-        }
-
-    def save_removed_nodes(self, data: Dict):
-        """Save removedNodes.json"""
-        try:
-            data["timestamp"] = datetime.now().isoformat()
-            with open(self.removed_nodes_file, 'w') as f:
-                json.dump(data, f, indent=2)
-            logger.info(f"Updated {self.removed_nodes_file}")
-        except Exception as e:
-            logger.error(f"Error saving {self.removed_nodes_file}: {e}")
+    def _update(self, path: str):
+        """Locked read-modify-write of one of the managed files (see helpers.json_store.update_json)."""
+        return update_json(path)
 
     def is_node_recently_seen(self, node: Dict, days: int = RECENT_DAYS) -> bool:
         """Check if a node has been seen recently (within the last N days)"""
@@ -368,66 +75,39 @@ class NodeWatcher:
             logger.debug(f"Error parsing last_seen timestamp '{last_seen_str}': {e}")
             return False
 
-    def _add_owner_to_repeater_owners(self, node: Dict, reserved_node: Dict):
-        """Add owner information to repeaterOwners file before removing from reservedNodes"""
-        try:
-            username = reserved_node.get('username', 'Unknown')
-            display_name = reserved_node.get('display_name', username)  # Fallback to username if display_name not present
-            user_id = reserved_node.get('user_id', None)
-            public_key = node.get('public_key', '')
+    def _add_owner_to_repeater_owners(self, node: Dict, reserved_node: Dict) -> bool:
+        """Record the reserver as owner in repeaterOwners before the reservation is retired.
 
-            if not public_key:
-                return False
+        Returns True if the owner entry exists afterwards (added now or already there),
+        False if it could not be written (the caller should then keep the reservation).
+        """
+        username = reserved_node.get('username', 'Unknown')
+        display_name = reserved_node.get('display_name', username)  # Fallback to username if display_name not present
+        user_id = reserved_node.get('user_id', None)
+        public_key = node.get('public_key', '')
 
-            # Load or create owners file
-            if os.path.exists(self.owners_file):
-                try:
-                    with open(self.owners_file, 'r') as f:
-                        owners_data = json.load(f)
-                except (json.JSONDecodeError, Exception):
-                    owners_data = {
-                        "timestamp": datetime.now().isoformat(),
-                        "data": []
-                    }
-            else:
-                owners_data = {
-                    "timestamp": datetime.now().isoformat(),
-                    "data": []
-                }
-
-            # Check if this public_key already exists
-            existing_owner = None
-            for owner in owners_data.get('data', []):
-                if owner.get('public_key', '').upper() == public_key.upper():
-                    existing_owner = owner
-                    break
-
-            if existing_owner:
-                # Already exists, skip
-                return False
-
-            # Add new owner entry
-            owner_entry = {
-                "public_key": public_key,
-                "name": node.get('name', 'Unknown'),
-                "username": username,
-                "display_name": display_name,
-                "user_id": user_id
-            }
-
-            owners_data['data'].append(owner_entry)
-            owners_data['timestamp'] = datetime.now().isoformat()
-
-            # Save to file
-            with open(self.owners_file, 'w') as f:
-                json.dump(owners_data, f, indent=2)
-
-            logger.info(f"Added repeater owner: {username} (public_key: {public_key[:10]}...) to {self.owners_file}")
-            return True
-
-        except Exception as e:
-            logger.error(f"Error adding owner to repeaterOwners: {e}")
+        if not public_key:
             return False
+
+        try:
+            with self._update(self.owners_file) as owners_data:
+                for owner in owners_data['data']:
+                    if owner.get('public_key', '').upper() == public_key.upper():
+                        return True  # Already exists
+
+                owners_data['data'].append({
+                    "public_key": public_key,
+                    "name": node.get('name', 'Unknown'),
+                    "username": username,
+                    "display_name": display_name,
+                    "user_id": user_id
+                })
+        except (JsonStoreError, OSError) as e:
+            logger.error(f"Error adding owner to {self.owners_file}: {e}")
+            return False
+
+        logger.info(f"Added repeater owner: {username} (public_key: {public_key[:10]}...) to {self.owners_file}")
+        return True
 
     def check_new_repeaters_for_reserved(self, nodes_data: Dict):
         """Check if new repeaters match reserved nodes, transfer owner to repeaterOwners, then move to offReserved list"""
@@ -446,186 +126,117 @@ class NodeWatcher:
         if not self.known_node_keys:
             self.known_node_keys = current_node_keys.copy()
             self.known_nodes_map = current_nodes_map.copy()
-            # logger.info(f"Initialized node watcher with {len(self.known_node_keys)} existing nodes")
             # Still check reserved nodes even on first run
         else:
             # Find keys that have disappeared (were seen before but not now)
             missing_keys = self.known_node_keys - current_node_keys
             if missing_keys:
-                # logger.info(f"Found {len(missing_keys)} node(s) that are no longer in {self.nodes_file}")
-                # Add missing nodes to removed list
                 self._add_missing_nodes_to_removed(missing_keys)
 
-        # Load reserved nodes
-        reserved_data = self.load_reserved_nodes()
-        if not reserved_data:
+        try:
+            # Lock order: reservedNodes -> offReserved -> repeaterOwners (only this method takes all three)
+            with self._update(self.reserved_nodes_file) as reserved_data, \
+                    self._update(self.off_reserved_nodes_file) as off_reserved_data:
+                reserved_list = reserved_data['data']
+                if not reserved_list:
+                    return  # No reserved nodes, nothing to check
+
+                off_reserved_list = off_reserved_data['data']
+                # Track existing offReserved nodes to avoid duplicates
+                off_reserved_prefixes = {n.get('prefix', '').upper() for n in off_reserved_list if n.get('prefix')}
+
+                # Match by: public_key prefix (first prefix_length chars) AND node name contains reserved name (case-insensitive)
+                updated_reserved_list = []
+                for reserved_node in reserved_list:
+                    reserved_prefix = reserved_node.get('prefix', '').upper()
+                    reserved_name = reserved_node.get('name', '').strip()
+
+                    matched_node = None
+                    matched_public_key = None
+                    for public_key, node in current_nodes_map.items():
+                        node_prefix = public_key.upper()[:self.prefix_length] if len(public_key) >= self.prefix_length else ''
+                        node_name = node.get('name', '').strip()
+                        if (node_prefix == reserved_prefix and
+                                reserved_name.lower() in node_name.lower() and
+                                node.get('device_role') == 2):
+                            matched_node = node
+                            matched_public_key = public_key
+                            break
+
+                    # Only retire the reservation once the owner is safely recorded
+                    if matched_node and self._add_owner_to_repeater_owners(matched_node, reserved_node):
+                        shown = f"{matched_public_key[:self.prefix_length].upper()} and name '{matched_node.get('name', '').strip()}'"
+                        if reserved_prefix not in off_reserved_prefixes:
+                            off_reserved_list.append(reserved_node)
+                            off_reserved_prefixes.add(reserved_prefix)
+                            logger.info(f"Repeater with public_key {shown} matches reserved entry - moving to offReserved list")
+                        else:
+                            logger.info(f"Repeater with public_key {shown} matches reserved entry - already in offReserved list")
+                    else:
+                        updated_reserved_list.append(reserved_node)
+
+                reserved_data['data'] = updated_reserved_list
+        except (JsonStoreError, OSError) as e:
+            logger.error(f"Skipping reserved-node check: {e}")
+        finally:
+            # Update known_node_keys and known_nodes_map
             self.known_node_keys = current_node_keys.copy()
-            return
-
-        reserved_list = reserved_data.get('data', [])
-        if not reserved_list:
-            # No reserved nodes, nothing to check
-            self.known_node_keys = current_node_keys.copy()
-            return
-
-        # Check all current repeaters against reserved nodes
-        # Match by: public_key prefix (first prefix_length chars) AND node name contains reserved name (case-insensitive)
-        updated_reserved_list = []
-        removed_any = False
-
-        # Load offReserved nodes file
-        off_reserved_data = self.load_off_reserved_nodes()
-        if not off_reserved_data:
-            off_reserved_data = {
-                "timestamp": datetime.now().isoformat(),
-                "data": []
-            }
-        off_reserved_list = off_reserved_data.get('data', [])
-        # Track existing offReserved nodes to avoid duplicates
-        off_reserved_prefixes = {node.get('prefix', '').upper() for node in off_reserved_list if node.get('prefix')}
-
-        for reserved_node in reserved_list:
-            reserved_prefix = reserved_node.get('prefix', '').upper()
-            reserved_name = reserved_node.get('name', '').strip()
-
-            # Check if any current repeater matches this reserved node
-            matched = False
-            matched_node = None
-            matched_public_key = None
-
-            for public_key, node in current_nodes_map.items():
-                node_prefix = public_key.upper()[:self.prefix_length] if len(public_key) >= self.prefix_length else ''
-                node_name = node.get('name', '').strip()
-
-                # Match if prefix matches and node name contains reserved name (case-insensitive)
-                if (node_prefix == reserved_prefix and
-                    reserved_name.lower() in node_name.lower() and
-                    node.get('device_role') == 2):
-                    matched_node = node
-                    matched_public_key = public_key
-                    matched = True
-                    break
-
-            if matched and matched_node:
-                # First, transfer owner to repeaterOwners file
-                self._add_owner_to_repeater_owners(matched_node, reserved_node)
-
-                # Then add to offReserved list instead of just removing
-                if reserved_prefix not in off_reserved_prefixes:
-                    off_reserved_list.append(reserved_node)
-                    off_reserved_prefixes.add(reserved_prefix)
-                    logger.info(f"Repeater with public_key {matched_public_key[:self.prefix_length].upper()} and name '{matched_node.get('name', '').strip()}' matches reserved entry - moving to offReserved list")
-                else:
-                    logger.info(f"Repeater with public_key {matched_public_key[:self.prefix_length].upper()} and name '{matched_node.get('name', '').strip()}' matches reserved entry - already in offReserved list")
-                removed_any = True
-            else:
-                # Keep this reserved node in the list
-                updated_reserved_list.append(reserved_node)
-
-        if removed_any:
-            reserved_data['data'] = updated_reserved_list
-            self.save_reserved_nodes(reserved_data)
-            # Save offReserved nodes file
-            off_reserved_data['data'] = off_reserved_list
-            self.save_off_reserved_nodes(off_reserved_data)
-
-        # Update known_node_keys and known_nodes_map
-        self.known_node_keys = current_node_keys.copy()
-        self.known_nodes_map = current_nodes_map.copy()
+            self.known_nodes_map = current_nodes_map.copy()
 
     def _add_missing_nodes_to_removed(self, missing_keys: Set[str]):
         """Add nodes that are no longer in nodes.json to the removed list"""
         if not missing_keys:
             return
 
-        # Load removed nodes
-        removed_data = self.load_removed_nodes()
-        if not removed_data:
-            removed_data = {
-                "timestamp": datetime.now().isoformat(),
-                "data": []
-            }
+        added = 0
+        try:
+            with self._update(self.removed_nodes_file) as removed_data:
+                removed_list = removed_data['data']
+                removed_public_keys = {n.get('public_key', '') for n in removed_list if n.get('public_key')}
 
-        removed_list = removed_data.get('data', [])
-        removed_public_keys = {node.get('public_key', '') for node in removed_list if node.get('public_key')}
-
-        # Get full node data from known_nodes_map for missing nodes
-        nodes_to_add = []
-        for missing_key in missing_keys:
-            if missing_key not in removed_public_keys:
-                # Get the full node data from when we last saw it
-                known_node = self.known_nodes_map.get(missing_key)
-                if known_node:
-                    # Use the full node data
-                    node_entry = known_node.copy()
-                    nodes_to_add.append(node_entry)
+                for missing_key in missing_keys:
+                    if missing_key in removed_public_keys:
+                        continue
+                    # Get the full node data from when we last saw it
+                    known_node = self.known_nodes_map.get(missing_key)
+                    if known_node:
+                        removed_list.append(known_node.copy())
+                        logger.info(f"Node with public_key {missing_key[:8]} ({known_node.get('name', 'Unknown')}) is no longer in {self.nodes_file} - adding to removed list")
+                    else:
+                        removed_list.append({"public_key": missing_key, "name": "Unknown"})
+                        logger.info(f"Node with public_key {missing_key[:8]} is no longer in {self.nodes_file} - adding to removed list (no previous data)")
                     removed_public_keys.add(missing_key)
-                    node_name = known_node.get('name', 'Unknown')
-                    logger.info(f"Node with public_key {missing_key[:8]} ({node_name}) is no longer in {self.nodes_file} - adding to removed list")
-                else:
-                    # Fallback if we don't have the node data
-                    node_entry = {
-                        "public_key": missing_key,
-                        "name": "Unknown",
-                    }
-                    nodes_to_add.append(node_entry)
-                    removed_public_keys.add(missing_key)
-                    logger.info(f"Node with public_key {missing_key[:8]} is no longer in {self.nodes_file} - adding to removed list (no previous data)")
+                    added += 1
+        except (JsonStoreError, OSError) as e:
+            logger.error(f"Could not update {self.removed_nodes_file} with missing nodes: {e}")
+            return
 
-        if nodes_to_add:
-            removed_list.extend(nodes_to_add)
-            removed_data['data'] = removed_list
-            self.save_removed_nodes(removed_data)
-            logger.info(f"Added {len(nodes_to_add)} missing node(s) to {self.removed_nodes_file}")
+        if added:
+            logger.info(f"Added {added} missing node(s) to {self.removed_nodes_file}")
 
     def check_removed_nodes_for_recent_activity(self, nodes_data: Dict):
         """Check if any removed nodes have advertised recently and remove them from removed list"""
-        nodes_list = nodes_data.get('data', [])
-
         # Create a map of current nodes by public_key for quick lookup
         current_nodes_map = {}
-        for node in nodes_list:
+        for node in nodes_data.get('data', []):
             public_key = node.get('public_key')
             if public_key and node.get('device_role') == 2:
                 current_nodes_map[public_key] = node
 
-        # Load removed nodes
-        removed_data = self.load_removed_nodes()
-        if not removed_data:
-            return
-
-        removed_list = removed_data.get('data', [])
-        if not removed_list:
-            return  # No removed nodes to check
-
-        # Check each removed node
-        updated_removed_list = []
-        removed_any = False
-
-        for removed_node in removed_list:
-            removed_public_key = removed_node.get('public_key', '')
-
-            # Check if this node exists in current nodes.json
-            if removed_public_key in current_nodes_map:
-                current_node = current_nodes_map[removed_public_key]
-
-                # Check if it's been seen recently
-                if self.is_node_recently_seen(current_node):
-                    node_hex = current_node.get('public_key', '')[:self.prefix_length].upper() if current_node.get('public_key') else ''
-                    node_name = current_node.get('name', 'Unknown')
-                    logger.info(f"Removed node {node_hex}: {node_name} has advertised recently - removing from removed list")
-                    removed_any = True
-                    # Don't add to updated_removed_list (remove it)
-                else:
-                    # Node exists but hasn't been seen recently, keep it in removed list
+        try:
+            with self._update(self.removed_nodes_file) as removed_data:
+                updated_removed_list = []
+                for removed_node in removed_data['data']:
+                    current_node = current_nodes_map.get(removed_node.get('public_key', ''))
+                    if current_node and self.is_node_recently_seen(current_node):
+                        node_hex = current_node.get('public_key', '')[:self.prefix_length].upper()
+                        node_name = current_node.get('name', 'Unknown')
+                        logger.info(f"Removed node {node_hex}: {node_name} has advertised recently - removing from removed list")
+                        continue  # Drop it from the removed list
                     updated_removed_list.append(removed_node)
-            else:
-                # Node doesn't exist in current nodes.json, keep it in removed list
-                updated_removed_list.append(removed_node)
-
-        if removed_any:
-            removed_data['data'] = updated_removed_list
-            self.save_removed_nodes(removed_data)
+                removed_data['data'] = updated_removed_list
+        except (JsonStoreError, OSError) as e:
+            logger.error(f"Skipping removed-node activity check: {e}")
 
     def check_nodes_for_removal(self, nodes_data: Dict):
         """Check if repeaters haven't been seen in 14+ days and add them to removedNodes.json"""
@@ -633,60 +244,40 @@ class NodeWatcher:
         if not nodes_list:
             return
 
-        # Load removed nodes to check if nodes are already there
-        removed_data = self.load_removed_nodes()
-        if not removed_data:
-            removed_data = {
-                "timestamp": datetime.now().isoformat(),
-                "data": []
-            }
+        added = 0
+        try:
+            with self._update(self.removed_nodes_file) as removed_data:
+                removed_list = removed_data['data']
+                removed_public_keys = {n.get('public_key', '') for n in removed_list if n.get('public_key')}
 
-        removed_list = removed_data.get('data', [])
-        removed_public_keys = {node.get('public_key', '') for node in removed_list if node.get('public_key')}
+                for node in nodes_list:
+                    public_key = node.get('public_key', '')
+                    # Only process repeaters (device_role == 2) not already removed
+                    if not public_key or node.get('device_role') != 2 or public_key in removed_public_keys:
+                        continue
 
-        # Check each repeater in nodes.json
-        nodes_to_add = []
-        for node in nodes_list:
-            public_key = node.get('public_key', '')
-            if not public_key:
-                continue
+                    try:
+                        last_seen_str = node.get('last_seen', '')
+                        if not last_seen_str:
+                            continue
+                        last_seen = datetime.fromisoformat(last_seen_str.replace('Z', '+00:00'))
+                        days_since_seen = (datetime.now(last_seen.tzinfo) - last_seen).days
+                    except (ValueError, TypeError) as e:
+                        logger.debug(f"Error parsing last_seen timestamp for node {public_key}: {e}")
+                        continue
 
-            # Only process repeaters (device_role == 2)
-            if node.get('device_role') != 2:
-                continue
+                    if days_since_seen > REMOVAL_THRESHOLD_DAYS:
+                        node_hex = public_key[:self.prefix_length].upper() if len(public_key) >= self.prefix_length else ''
+                        logger.info(f"Repeater {node_hex}: {node.get('name', 'Unknown')} has not been seen in {days_since_seen} days (>14 days) - adding to removedNodes")
+                        removed_list.append(node)
+                        removed_public_keys.add(public_key)  # Avoid duplicates in same batch
+                        added += 1
+        except (JsonStoreError, OSError) as e:
+            logger.error(f"Skipping stale-repeater removal check: {e}")
+            return
 
-            # Skip if already in removedNodes
-            if public_key in removed_public_keys:
-                continue
-
-            # Check if node hasn't been seen in 14+ days
-            try:
-                last_seen_str = node.get('last_seen', '')
-                if not last_seen_str:
-                    # No last_seen timestamp, skip
-                    continue
-
-                last_seen = datetime.fromisoformat(last_seen_str.replace('Z', '+00:00'))
-                now = datetime.now(last_seen.tzinfo)
-                days_since_seen = (now - last_seen).days
-
-                if days_since_seen > REMOVAL_THRESHOLD_DAYS:
-                    node_hex = public_key[:self.prefix_length].upper() if len(public_key) >= self.prefix_length else ''
-                    node_name = node.get('name', 'Unknown')
-                    logger.info(f"Repeater {node_hex}: {node_name} has not been seen in {days_since_seen} days (>14 days) - adding to removedNodes")
-                    nodes_to_add.append(node)
-                    removed_public_keys.add(public_key)  # Track to avoid duplicates in same batch
-
-            except (ValueError, TypeError) as e:
-                logger.debug(f"Error parsing last_seen timestamp for node {node.get('public_key', 'Unknown')}: {e}")
-                continue
-
-        # Add nodes to removedNodes.json if any were found
-        if nodes_to_add:
-            removed_list.extend(nodes_to_add)
-            removed_data['data'] = removed_list
-            self.save_removed_nodes(removed_data)
-            logger.info(f"Added {len(nodes_to_add)} node(s) to {self.removed_nodes_file}")
+        if added:
+            logger.info(f"Added {added} node(s) to {self.removed_nodes_file}")
 
     def check(self):
         """Perform a single check of nodes.json"""

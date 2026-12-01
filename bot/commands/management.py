@@ -10,7 +10,6 @@ Commands for managing repeater reservations and ownership:
 - owner: Look up the owner of a repeater
 """
 
-import json
 import os
 from datetime import datetime
 import hikari
@@ -36,6 +35,7 @@ from bot.helpers import (
     get_user_display_name_from_member
 )
 from bot.events import display_owner_info
+from helpers.json_store import read_json, update_json
 
 
 @client.register()
@@ -95,23 +95,31 @@ class ReserveRepeaterCommand(lightbulb.SlashCommand, name="reserve",
                 )
                 return
 
-            # Load existing reservedNodes.json or create new structure
             reserved_nodes_file = await get_reserved_nodes_file_for_context(ctx)
-            if os.path.exists(reserved_nodes_file):
-                with open(reserved_nodes_file, 'r') as f:
-                    reserved_data = json.load(f)
-            else:
-                reserved_data = {
-                    "timestamp": datetime.now().isoformat(),
-                    "data": []
-                }
 
-            # Check if prefix already exists in reserved list
+            # Get username and user_id from context
+            username = ctx.user.username if ctx.user else "Unknown"
+            user_id = ctx.user.id if ctx.user else None
+
+            # Fetch the user's display name (server nickname if available) before taking the file lock
+            display_name = await get_user_display_name_from_member(ctx, user_id, username)
+
+            # Check-and-add under the file lock (no awaits inside), so two users can't reserve the same prefix
             existing_node = None
-            for node in reserved_data['data']:
-                if node.get('prefix', '').upper() == hex_prefix:
-                    existing_node = node
-                    break
+            with update_json(reserved_nodes_file) as reserved_data:
+                for node in reserved_data['data']:
+                    if node.get('prefix', '').upper() == hex_prefix:
+                        existing_node = node
+                        break
+                if not existing_node:
+                    reserved_data['data'].append({
+                        "prefix": hex_prefix,
+                        "name": name,
+                        "username": username,  # Actual Discord username
+                        "display_name": display_name,  # Display name (nickname if available, otherwise username)
+                        "user_id": user_id,
+                        "added_at": datetime.now().isoformat()
+                    })
 
             if existing_node:
                 existing_name = existing_node.get('name', 'Unknown')
@@ -120,35 +128,8 @@ class ReserveRepeaterCommand(lightbulb.SlashCommand, name="reserve",
                     f"{CROSS} {hex_prefix} with name: **{existing_name}** has already been reserved by **{existing_display_name}**\n*You can only reserve prefixes from the unused keys list. Use `/open` to see available prefixes.*"
                 )
                 return
-            # Get username and user_id from context
-            username = ctx.user.username if ctx.user else "Unknown"
-            user_id = ctx.user.id if ctx.user else None
 
-            # Fetch and save the user's display name (server nickname if available)
-            display_name = await get_user_display_name_from_member(ctx, user_id, username)
-
-            # Create node entry - save both username and display_name, and also save user_id
-            node_entry = {
-                "prefix": hex_prefix,
-                "name": name,
-                "username": username,  # Actual Discord username
-                "display_name": display_name,  # Display name (nickname if available, otherwise username)
-                "user_id": user_id,
-                "added_at": datetime.now().isoformat()
-            }
-
-            # Add new entry
-            reserved_data['data'].append(node_entry)
-            message = f"{CHECK} Reserved hex prefix {hex_prefix} for repeater: **{name}**"
-
-            # Update timestamp
-            reserved_data['timestamp'] = datetime.now().isoformat()
-
-            # Save to file
-            with open(reserved_nodes_file, 'w') as f:
-                json.dump(reserved_data, f, indent=2)
-
-            await ctx.respond(message)
+            await ctx.respond(f"{CHECK} Reserved hex prefix {hex_prefix} for repeater: **{name}**")
         except Exception as e:
             logger.error(f"Error in reserve command: {e}")
             await ctx.respond(f"Error reserving hex prefix for repeater: {str(e)}", flags=hikari.MessageFlag.EPHEMERAL)
@@ -201,8 +182,7 @@ class ReleaseRepeaterCommand(lightbulb.SlashCommand, name="release",
                 await ctx.respond("Error: list does not exist)", flags=hikari.MessageFlag.EPHEMERAL)
                 return
 
-            with open(reserved_nodes_file, 'r') as f:
-                reserved_data = json.load(f)
+            reserved_data = read_json(reserved_nodes_file)
 
             # Find matching reserved node(s): exact match for full prefix length, or prefix match for shorter
             data_list = reserved_data.get('data', [])
@@ -277,18 +257,12 @@ class ReleaseRepeaterCommand(lightbulb.SlashCommand, name="release",
                 )
                 return
 
-            # Find the entry to remove
-            reserved_data['data'] = [
-                node for node in reserved_data['data']
-                if node.get('prefix', '').upper() != hex_prefix
-            ]
-
-            # Update timestamp
-            reserved_data['timestamp'] = datetime.now().isoformat()
-
-            # Save to file
-            with open(reserved_nodes_file, 'w') as f:
-                json.dump(reserved_data, f, indent=2)
+            # Re-read under the lock and remove the entry, so concurrent changes aren't lost
+            with update_json(reserved_nodes_file) as fresh_data:
+                fresh_data['data'] = [
+                    node for node in fresh_data['data']
+                    if node.get('prefix', '').upper() != hex_prefix
+                ]
 
             message = f"{CHECK} Released hex prefix {hex_prefix}"
             await ctx.respond(message)

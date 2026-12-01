@@ -4,9 +4,11 @@ import os
 import json
 import logging
 import argparse
+import contextlib
 import requests
 from datetime import datetime, timezone
-from helpers import load_config, get_data_dir, save_data_to_json, load_data_from_json, compare_data
+from helpers import load_config, get_data_dir, save_data_to_json, compare_data
+from helpers.json_store import JsonStoreError, file_lock, read_json
 
 config = load_config()
 logger = logging.getLogger(__name__)
@@ -159,6 +161,12 @@ def merge_nodes_by_key(existing_nodes, new_nodes):
     return merged_nodes
 
 def update_nodes_data(summary_file="update_summary.txt", data_dir=None):
+    """Run the update workflow; the nodes-file lock (taken at step 2) is released on every exit path."""
+    with contextlib.ExitStack() as nodes_lock:
+        return _update_nodes_data(nodes_lock, summary_file, data_dir)
+
+
+def _update_nodes_data(nodes_lock, summary_file="update_summary.txt", data_dir=None):
         """Complete workflow: fetch MQTT data, compare with existing nodes.json,
         save comparison to updated.json, and merge/update nodes.json with new data
 
@@ -257,7 +265,14 @@ def update_nodes_data(summary_file="update_summary.txt", data_dir=None):
         # Step 2: Load existing nodes file for comparison and merging
         nodes_path = os.path.join(data_dir, nodes_file)
         print(f"2. Loading existing {nodes_path} for comparison and merging...")
-        old_data = load_data_from_json(nodes_file, data_dir)
+        # Hold the nodes-file lock from load through save so no other writer's changes are lost
+        nodes_lock.enter_context(file_lock(nodes_path))
+        try:
+            old_data = read_json(nodes_path, default=None)
+        except JsonStoreError as e:
+            # Never merge an incremental update into "nothing": that would overwrite every existing node
+            logger.error(f"{e} - aborting so existing nodes are not overwritten")
+            return False
         existing_nodes = old_data.get("data", []) if old_data else []
 
         # Step 3: Compare the data
@@ -303,6 +318,7 @@ def update_nodes_data(summary_file="update_summary.txt", data_dir=None):
         except Exception as e:
             logger.error(f"Error saving nodes to {nodes_path}: {str(e)}")
             return False
+        nodes_lock.close()  # Release the nodes-file lock; the rest only touches meshupdater's own files
 
         # Save timestamp after successful update
         if save_last_update_timestamp(data_dir):

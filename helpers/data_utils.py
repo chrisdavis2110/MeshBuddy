@@ -2,11 +2,11 @@
 Data utilities for JSON file operations and data management.
 """
 
-import json
 import os
 import logging
 from datetime import datetime
 from .config_utils import load_config
+from .json_store import JsonStoreError, file_lock, read_json, write_json
 
 config = load_config()
 
@@ -45,8 +45,8 @@ def save_data_to_json(data, filename="nodes.json", data_dir=None, quiet=False):
         else:
             filepath = filename
 
-        with open(filepath, 'w') as f:
-            json.dump(data_with_timestamp, f, indent=2)
+        with file_lock(filepath):
+            write_json(filepath, data_with_timestamp)
 
         if not quiet:
             print(f"Data saved to {filepath} (sorted by public_key)")
@@ -57,25 +57,26 @@ def save_data_to_json(data, filename="nodes.json", data_dir=None, quiet=False):
 
 
 def load_data_from_json(filename="nodes.json", data_dir=None):
-    """Load data from JSON file"""
+    """Load data from JSON file for read-only use.
+
+    Returns None if the file is missing or unreadable. Do not use this for
+    read-modify-write: None is ambiguous there. Use helpers.json_store.update_json.
+    """
     data_dir = get_data_dir(data_dir)
+    # Determine file path
+    if data_dir:
+        filepath = os.path.join(data_dir, filename)
+    else:
+        filepath = filename
+
+    if not os.path.exists(filepath):
+        print(f"No existing data file found: {filepath}")
+        return None
+
     try:
-        # Determine file path
-        if data_dir:
-            filepath = os.path.join(data_dir, filename)
-        else:
-            filepath = filename
-
-        if not os.path.exists(filepath):
-            print(f"No existing data file found: {filepath}")
-            return None
-
-        with open(filepath, 'r') as f:
-            loaded_data = json.load(f)
-
-        return loaded_data
-    except Exception as e:
-        logger.error(f"Error loading data from JSON: {str(e)}")
+        return read_json(filepath, default=None)
+    except JsonStoreError as e:
+        logger.error(f"Error loading data from JSON: {e}")
         return None
 
 
