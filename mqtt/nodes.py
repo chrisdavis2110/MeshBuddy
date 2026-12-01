@@ -6,13 +6,33 @@ Node Data Processor - Decode MQTT packet data and create nodes.json
 import json
 import requests
 import configparser
-from datetime import datetime
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from meshcoredecoder import MeshCoreDecoder
 from meshcoredecoder.types.enums import PayloadType, DeviceRole
 
 from helpers.json_store import JsonStoreError, empty_doc, file_lock, quarantine_corrupt, read_json, write_json
+
+# How far in the future a stored timestamp may be before it is treated as a repeater clock
+# reading rather than a receive time (tolerates small clock differences between machines).
+FUTURE_TOLERANCE_SECS = 300
+
+
+def utc_iso(ts) -> str:
+    """Epoch seconds -> ISO 8601 UTC string with a 'Z' suffix (e.g. 2026-12-01T22:20:02Z)."""
+    return datetime.fromtimestamp(int(ts), timezone.utc).isoformat().replace('+00:00', 'Z')
+
+
+def parse_iso_ts(value) -> int | None:
+    """ISO string -> epoch seconds. 'Z' / offsets are honoured; naive strings are local time."""
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        return int(datetime.fromisoformat(value.replace('Z', '+00:00')).timestamp())
+    except ValueError:
+        return None
 
 
 class NodeDataProcessor:
@@ -98,26 +118,16 @@ class NodeDataProcessor:
                     'hash_mode': api_node.get('hash_mode', 0)
                 }
 
-                # Handle timestamps
-                if 'last_seen' in api_node:
-                    last_seen = api_node['last_seen']
-                    if isinstance(last_seen, str):
-                        try:
-                            # Parse ISO format
-                            if last_seen.endswith('Z'):
-                                last_seen = last_seen[:-1]
-                            dt = datetime.fromisoformat(last_seen)
-                            node_data['timestamp'] = int(dt.timestamp())
-                            node_data['last_seen'] = api_node['last_seen']
-                        except (ValueError, AttributeError):
-                            node_data['last_seen'] = last_seen
-                            node_data['timestamp'] = int(datetime.now().timestamp())
-                    else:
-                        node_data['timestamp'] = last_seen if isinstance(last_seen, (int, float)) else int(datetime.now().timestamp())
-                        node_data['last_seen'] = datetime.fromtimestamp(node_data['timestamp']).isoformat() + 'Z'
+                # Handle timestamps (stored as UTC with a 'Z' suffix)
+                last_seen = api_node.get('last_seen')
+                if isinstance(last_seen, (int, float)):
+                    ts = int(last_seen)
                 else:
-                    node_data['timestamp'] = int(datetime.now().timestamp())
-                    node_data['last_seen'] = datetime.now().isoformat() + 'Z'
+                    ts = parse_iso_ts(last_seen)
+                if ts is None:
+                    ts = int(time.time())
+                node_data['timestamp'] = ts
+                node_data['last_seen'] = utc_iso(ts)
 
                 # Handle first_seen
                 if 'first_seen' in api_node:
@@ -136,9 +146,9 @@ class NodeDataProcessor:
                         if 'first_seen' in self.nodes[public_key]:
                             existing_first = self.nodes[public_key]['first_seen']
                             try:
-                                existing_first_ts = datetime.fromisoformat(existing_first.rstrip('Z')).timestamp()
-                                new_first_ts = datetime.fromisoformat(node_data['first_seen'].rstrip('Z')).timestamp()
-                                if existing_first_ts < new_first_ts:
+                                existing_first_ts = parse_iso_ts(existing_first)
+                                new_first_ts = parse_iso_ts(node_data['first_seen'])
+                                if existing_first_ts is not None and new_first_ts is not None and existing_first_ts < new_first_ts:
                                     node_data['first_seen'] = existing_first
                             except Exception:
                                 pass
@@ -236,36 +246,29 @@ class NodeDataProcessor:
                 print("Warning: Packet decoded but has no public_key, skipping")
                 return
 
-            # Determine the timestamp to use
-            # Prefer log entry timestamp (when we received it) over device timestamp
-            # Convert log_timestamp string to timestamp if needed
-            if isinstance(log_timestamp, str):
-                try:
-                    # Parse ISO format timestamp
-                    if log_timestamp.endswith('Z'):
-                        log_timestamp = log_timestamp[:-1]
-                    log_ts = int(datetime.fromisoformat(log_timestamp).timestamp())
-                except (ValueError, AttributeError):
-                    # Fallback to decoded timestamp if log timestamp can't be parsed
-                    log_ts = decoded.timestamp
+            # last_seen / timestamp = when *we* received the advert (our clock).
+            # The repeater's own clock (decoded.timestamp) can be far off -- e.g. running
+            # ahead due to crystal drift -- so it is kept separately as device_timestamp
+            # and never decides whether the node counts as recently heard.
+            if isinstance(log_timestamp, (int, float)) and log_timestamp > 0:
+                received_ts = int(log_timestamp)
             else:
-                log_ts = log_timestamp if log_timestamp else decoded.timestamp
+                received_ts = parse_iso_ts(log_timestamp) or int(time.time())
+            device_ts = decoded.timestamp if isinstance(decoded.timestamp, (int, float)) and decoded.timestamp > 0 else None
 
-            # Use the maximum of log timestamp and decoded timestamp to handle clock issues
-            # But prefer log timestamp as it's when we actually received the packet
-            effective_timestamp = max(log_ts, decoded.timestamp) if log_ts > 0 else decoded.timestamp
-
-            # Skip if we already have a newer entry for this node
-            if public_key in self.nodes:
-                existing_timestamp = self.nodes[public_key].get('timestamp', 0)
-                if effective_timestamp <= existing_timestamp:
+            existing = self.nodes.get(public_key)
+            if existing:
+                # Same advert heard again (another path/observer): keep the first hearing
+                if device_ts is not None and existing.get('device_timestamp') == device_ts:
                     self.stats['skipped_older_timestamp'] += 1
                     return
-                # Skip if we already have a newer entry for this node
-                # (timestamp comparison happens above)
+                # Older than what we have (e.g. replaying a log file out of order)
+                if received_ts <= existing.get('timestamp', 0):
+                    self.stats['skipped_older_timestamp'] += 1
+                    return
 
             # Build node entry
-            last_seen_iso = datetime.fromtimestamp(effective_timestamp).isoformat() + 'Z'
+            last_seen_iso = utc_iso(received_ts)
 
             # Determine first_seen value
             if public_key in self.nodes:
@@ -273,7 +276,7 @@ class NodeDataProcessor:
                 # Prefer existing first_seen; fallback to previous last_seen or timestamp
                 first_seen_value = existing.get('first_seen') or existing.get('last_seen')
                 if not first_seen_value and existing.get('timestamp'):
-                    first_seen_value = datetime.fromtimestamp(existing['timestamp']).isoformat() + 'Z'
+                    first_seen_value = utc_iso(existing['timestamp'])
                 first_seen_iso = first_seen_value or last_seen_iso
             else:
                 first_seen_iso = last_seen_iso
@@ -289,7 +292,9 @@ class NodeDataProcessor:
                 'public_key': public_key,
                 'first_seen': first_seen_iso,
                 'last_seen': last_seen_iso,
-                'timestamp': effective_timestamp,
+                'timestamp': received_ts,
+                'device_timestamp': device_ts,
+                'device_time': utc_iso(device_ts) if device_ts is not None else None,
                 'device_role': self._get_device_role(app_data.get('device_role') if app_data else None),
                 'name': app_data.get('name', '') if app_data else '',
                 'location': app_data.get('location', {'latitude': 0, 'longitude': 0}) if app_data else {'latitude': 0, 'longitude': 0},
@@ -354,16 +359,29 @@ class NodeDataProcessor:
                         continue
                     # Ensure required fields exist
                     if 'timestamp' not in node and 'last_seen' in node:
-                        # Try to infer numeric timestamp from last_seen if possible (skip if not parseable)
-                        try:
-                            # last_seen is ISO with trailing Z
-                            ts = datetime.fromisoformat(node['last_seen'].rstrip('Z'))
-                            node['timestamp'] = int(ts.timestamp())
-                        except Exception:
+                        ts = parse_iso_ts(node['last_seen'])
+                        if ts is None:
                             continue
+                        node['timestamp'] = ts
+                    self._repair_future_timestamps(node, now=int(time.time()))
                     self.nodes[pk] = node
         except Exception as e:
             print(f"Could not load existing nodes: {e}")
+
+    @staticmethod
+    def _repair_future_timestamps(node, now: int) -> None:
+        """Entries saved before last_seen used receive time could carry the repeater's
+        (fast) clock. Move that value to device_timestamp and cap last_seen at now, so the
+        node is visible and ages out normally; its next advert sets the real receive time."""
+        ts = node.get('timestamp')
+        if isinstance(ts, (int, float)) and ts > now + FUTURE_TOLERANCE_SECS:
+            node.setdefault('device_timestamp', int(ts))
+            node.setdefault('device_time', utc_iso(ts))
+            node['timestamp'] = now
+            node['last_seen'] = utc_iso(now)
+        first_ts = parse_iso_ts(node.get('first_seen'))
+        if first_ts is not None and first_ts > now + FUTURE_TOLERANCE_SECS:
+            node['first_seen'] = utc_iso(min(now, node.get('timestamp', now)))
 
     def save_nodes_json(self, output_file=None):
         """Save nodes to JSON file"""
@@ -381,7 +399,7 @@ class NodeDataProcessor:
 
         # Create final data structure
         data = {
-            "timestamp": datetime.now().isoformat() + 'Z',
+            "timestamp": utc_iso(time.time()),
             "data": sorted_nodes
         }
 

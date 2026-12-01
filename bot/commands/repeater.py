@@ -9,7 +9,7 @@ Commands for viewing and querying repeater information:
 
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 import hikari
 import lightbulb
 from bot.core import client, logger, CHECK, CROSS, RESERVED, category_check
@@ -42,6 +42,52 @@ def _repeater_seen_within_days(contact: dict, days: int, now: datetime | None = 
         return (now - ls).days <= days
     except Exception:
         return True
+
+
+def _format_dt(dt: datetime) -> str:
+    return dt.astimezone().strftime("%B %d, %Y %I:%M %p")
+
+
+def _format_drift(seconds: int) -> str:
+    """e.g. 'in sync', '3h 12m ahead', '2d 4h behind'."""
+    if abs(seconds) < 60:
+        return "in sync"
+    direction = "ahead" if seconds > 0 else "behind"
+    secs = abs(seconds)
+    days, rem = divmod(secs, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes = rem // 60
+    if days:
+        text = f"{days}d {hours}h"
+    elif hours:
+        text = f"{hours}h {minutes}m"
+    else:
+        text = f"{minutes}m"
+    return f"{text} {direction}"
+
+
+def _advert_time_lines(contact: dict) -> str:
+    """'Last Advert' is when we received the advert (our clock); 'Repeater Clock' is the
+    time the repeater stamped on it, with how far that clock is off."""
+    received = None
+    last_seen = contact.get("last_seen")
+    if last_seen:
+        try:
+            received = datetime.fromisoformat(str(last_seen).replace("Z", "+00:00"))
+        except ValueError:
+            pass
+    lines = [f"Last Advert: {_format_dt(received) if received else 'Unknown'}"]
+
+    device_ts = contact.get("device_timestamp")
+    if isinstance(device_ts, (int, float)) and device_ts > 0:
+        device_dt = datetime.fromtimestamp(device_ts, timezone.utc)
+        line = f"Repeater Clock: {_format_dt(device_dt)}"
+        if received:
+            if received.tzinfo is None:
+                received = received.astimezone()
+            line += f" ({_format_drift(int((device_dt - received).total_seconds()))})"
+        lines.append(line)
+    return "\n".join(lines) + "\n"
 
 
 def _repeater_hash_mode_bytes(contact: dict) -> int | None:
@@ -266,29 +312,13 @@ class RepeaterStatsCommand(lightbulb.SlashCommand, name="stats",
                     display_prefix = (
                         pk_u[:prefix_length] if len(pk_u) >= prefix_length else hex_prefix
                     )
-                    last_seen = repeater.get('last_seen', 'Unknown')
                     location = repeater.get('location', {'latitude': 0, 'longitude': 0}) or {'latitude': 0, 'longitude': 0}
                     lat = location.get('latitude', 0)
                     lon = location.get('longitude', 0)
                     battery = repeater.get('battery_voltage', 0)
                     hash_mode = repeater.get('hash_mode')
 
-                    # Format last_seen timestamp
-                    formatted_last_seen = "Unknown"
-                    if last_seen and last_seen != 'Unknown':
-                        try:
-                            last_seen_dt = datetime.fromisoformat(str(last_seen).replace("Z", "+00:00"))
-                            now = datetime.now(last_seen_dt.tzinfo)
-                            days_diff = (last_seen_dt - now).days
-                            if days_diff > 0:
-                                # Future timestamp
-                                formatted_last_seen = f"{last_seen_dt.strftime('%B %d, %Y %I:%M %p')} ({days_diff} days in future)"
-                            else:
-                                formatted_last_seen = last_seen_dt.strftime("%B %d, %Y %I:%M %p")
-                        except Exception:
-                            formatted_last_seen = "Invalid timestamp"
-
-                    message = f"Repeater {display_prefix}:\nName: {name}\nKey: {public_key}\nLast Seen: {formatted_last_seen}\nLocation: {lat}, {lon}\n"
+                    message = f"Repeater {display_prefix}:\nName: {name}\nKey: {public_key}\n{_advert_time_lines(repeater)}Location: {lat}, {lon}\n"
 
                     if hash_mode is not None:
                         message += f"Hash size: {hash_mode}-byte\n"
@@ -304,29 +334,13 @@ class RepeaterStatsCommand(lightbulb.SlashCommand, name="stats",
 
                         name = repeater.get('name', 'Unknown')
                         public_key = repeater.get('public_key', 'Unknown')
-                        last_seen = repeater.get('last_seen', 'Unknown')
                         location = repeater.get('location', {'latitude': 0, 'longitude': 0}) or {'latitude': 0, 'longitude': 0}
                         lat = location.get('latitude', 0)
                         lon = location.get('longitude', 0)
                         battery = repeater.get('battery_voltage', 0)
                         hash_mode = repeater.get('hash_mode')
 
-                        # Format last_seen timestamp
-                        formatted_last_seen = "Unknown"
-                        if last_seen and last_seen != 'Unknown':
-                            try:
-                                last_seen_dt = datetime.fromisoformat(str(last_seen).replace("Z", "+00:00"))
-                                now = datetime.now(last_seen_dt.tzinfo)
-                                days_diff = (last_seen_dt - now).days
-                                if days_diff > 0:
-                                    # Future timestamp
-                                    formatted_last_seen = f"{last_seen_dt.strftime('%B %d, %Y %I:%M %p')} ({days_diff} days in future)"
-                                else:
-                                    formatted_last_seen = last_seen_dt.strftime("%B %d, %Y %I:%M %p")
-                            except Exception:
-                                formatted_last_seen = "Invalid timestamp"
-
-                        message += f"**#{i}:** {name}\nKey: {public_key}\nLast Seen: {formatted_last_seen}\nLocation: {lat}, {lon}\n"
+                        message += f"**#{i}:** {name}\nKey: {public_key}\n{_advert_time_lines(repeater)}Location: {lat}, {lon}\n"
 
                         if hash_mode is not None:
                             message += f"Hash size: {hash_mode}-byte\n"
