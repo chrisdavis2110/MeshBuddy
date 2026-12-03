@@ -23,7 +23,7 @@ import qrcode
 import hikari
 import lightbulb
 from bot.core import bot, config, logger, CHECK, CROSS, WARN
-from helpers.device_utils import reservation_matches_node
+from helpers.device_utils import reservation_matches_node, utc_now_iso
 from helpers.json_store import read_json, update_json
 from bot.utils import (
     get_owner_file_for_context,
@@ -546,7 +546,8 @@ async def process_repeater_removal(selected_repeater, ctx_or_interaction):
                     already_removed = True
                     break
             if not already_removed:
-                removed_data['data'].append(selected_repeater)
+                # removed_at lets node_watcher restore it only on an advert heard after this
+                removed_data['data'].append({**selected_repeater, "removed_at": utc_now_iso()})
 
         if already_removed:
             prefix_length = await get_prefix_length_for_channel_id(ctx_or_interaction.channel_id)

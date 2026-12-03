@@ -39,6 +39,10 @@ class NodeDataProcessor:
     def __init__(self, log_file=None, api_url=None, output_file=None):
         """Initialize the node data processor"""
         self.nodes = {}
+        # Keys changed in memory since the last save. Only these are written over the
+        # file on save; everything else comes from disk, so other writers' edits (e.g.
+        # the stale purge deleting a node) aren't undone by our in-memory copy.
+        self._dirty = set()
         if log_file is None:
             log_file = "mqtt_logs/data_log.jsonl"
         self.log_file = Path(log_file)
@@ -153,8 +157,10 @@ class NodeDataProcessor:
                             except Exception:
                                 pass
                         self.nodes[public_key] = node_data
+                        self._dirty.add(public_key)
                 else:
                     self.nodes[public_key] = node_data
+                    self._dirty.add(public_key)
         except Exception as e:
             print(f"Error updating from API data: {e}")
 
@@ -317,6 +323,7 @@ class NodeDataProcessor:
                     node_data['name'] = api_node['name']
 
             self.nodes[public_key] = node_data
+            self._dirty.add(public_key)
             self.stats['successfully_decoded'] += 1
 
         except Exception as e:
@@ -383,28 +390,58 @@ class NodeDataProcessor:
         if first_ts is not None and first_ts > now + FUTURE_TOLERANCE_SECS:
             node['first_seen'] = utc_iso(min(now, node.get('timestamp', now)))
 
+    @staticmethod
+    def _merge_node(ours, theirs):
+        """Pick between our updated copy of a node and the one on disk: newest receive
+        time wins, keeping the earliest first_seen of the two."""
+        if theirs is None:
+            return ours
+        if theirs.get('timestamp', 0) > ours.get('timestamp', 0):
+            winner, other = theirs, ours
+        else:
+            winner, other = ours, theirs
+        first_w, first_o = parse_iso_ts(winner.get('first_seen')), parse_iso_ts(other.get('first_seen'))
+        if first_o is not None and (first_w is None or first_o < first_w):
+            winner = {**winner, 'first_seen': other['first_seen']}
+        return winner
+
     def save_nodes_json(self, output_file=None):
-        """Save nodes to JSON file"""
+        """Merge our changed nodes into the JSON file and save it.
+
+        Nodes we haven't touched since the last save are taken from the file, so
+        deletions and edits made by other writers stick. Afterwards memory matches
+        the file.
+        """
         if output_file is None:
             output_file = self.output_file
 
-        # Include all nodes with valid public_key
-        valid_nodes = [
-            node for node in self.nodes.values()
-            if node.get('public_key')
-        ]
-
-        # Sort nodes by public_key
-        sorted_nodes = sorted(valid_nodes, key=lambda x: x['public_key'])
-
-        # Create final data structure
-        data = {
-            "timestamp": utc_iso(time.time()),
-            "data": sorted_nodes
-        }
-
         with file_lock(output_file):
+            try:
+                on_disk = read_json(output_file, default=None)
+            except JsonStoreError as e:
+                print(f"Could not parse {output_file} before saving: {e}")
+                quarantine_corrupt(output_file)
+                on_disk = None
+
+            if isinstance(on_disk, dict) and isinstance(on_disk.get('data'), list):
+                merged = {n['public_key']: n for n in on_disk['data']
+                          if isinstance(n, dict) and n.get('public_key')}
+                for pk in self._dirty:
+                    node = self.nodes.get(pk)
+                    if node and node.get('public_key'):
+                        merged[pk] = self._merge_node(node, merged.get(pk))
+            else:
+                # No usable file: what we have in memory is all there is
+                merged = {pk: n for pk, n in self.nodes.items() if n.get('public_key')}
+
+            data = {
+                "timestamp": utc_iso(time.time()),
+                "data": sorted(merged.values(), key=lambda x: x['public_key'])
+            }
             write_json(output_file, data)
+
+        self.nodes = merged
+        self._dirty.clear()
 
         # print(f"\nSaved {len(sorted_nodes)} nodes to {output_file}")
         # self._print_stats()
@@ -536,6 +573,7 @@ def process_all_regions(api_url=None, watch=False, create_combined=True):
         print(f"{'='*60}")
         combined_processor = NodeDataProcessor()
         combined_processor.nodes = all_nodes
+        combined_processor._dirty = set(all_nodes)
         combined_processor.output_file = "nodes.json"
         combined_processor.save_nodes_json()
 

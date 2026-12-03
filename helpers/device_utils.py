@@ -5,10 +5,33 @@ Device utilities for device type extraction and filtering.
 import logging
 import os
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from .data_utils import get_data_dir, load_data_from_json
 
 logger = logging.getLogger(__name__)
+
+
+def utc_now_iso() -> str:
+    """Current time as a UTC ISO string with a 'Z' suffix (the format used in the data files)."""
+    return datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+
+
+def iso_to_epoch(value) -> float | None:
+    """Parse an ISO timestamp (Z/offset honoured; naive means local time) to epoch seconds."""
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace('Z', '+00:00')).timestamp()
+    except (ValueError, TypeError):
+        return None
+
+
+def node_heard_ts(node) -> float | None:
+    """When we last received an advert from a node, as epoch seconds."""
+    ts = node.get('timestamp')
+    if isinstance(ts, (int, float)) and ts > 0:
+        return float(ts)
+    return iso_to_epoch(node.get('last_seen'))
 
 
 def reservation_matches_node(reserved_node, node) -> bool:
