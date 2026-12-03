@@ -22,6 +22,7 @@ emoji management, and node utilities.
 - validate_hex_prefix_for_category: Validate hex length against category hash_size (prefix_length 2/4/6).
 - get_repeater_for_context: Get repeater data based on the category where the command was invoked, filtered by prefix (2 or 4 hex chars) and days.
 - get_extract_device_types_for_context: Extract device types based on the category where the command was invoked.
+- is_prefix_available_for_context: Check whether one prefix is free without listing the key space.
 - get_unused_keys_for_context: Get unused keys based on the category where the command was invoked, excluding removed and reserved nodes.
 - get_unused_keys_for_1byte: Get available 1-byte prefixes (hash_size=1 view) from the same context; returns (list of 2-char hex, total_key_count).
 - initialize_emojis: Pre-load emojis when bot starts, with logging of available emojis for debugging.
@@ -38,6 +39,7 @@ import time
 import logging
 from bot.core import bot, config, logger
 from helpers import load_data_from_json
+from helpers.json_store import read_json
 
 logger = logging.getLogger(__name__)
 
@@ -335,157 +337,132 @@ async def get_extract_device_types_for_context(ctx, device_types=None, days=14):
     return extract_device_types(data=data, device_types=device_types, days=days)
 
 
-async def get_unused_keys_for_context(ctx, days=14):
-    """Get unused keys based on the category where the command was invoked"""
-    data = await get_nodes_data_for_context(ctx)
-    if data is None:
-        return None
+EXCLUDED_FIRST_BYTES = frozenset({"00", "FF"})
 
-    # Determine prefix length for this category (in hex characters)
-    category_id = await get_category_id_from_context(ctx)
-    prefix_length = get_prefix_length_for_category(category_id)
 
-    # Load all repeaters (not filtered by days) to include future timestamps
+def _read_doc_list(path: str) -> list:
+    """Entries from a {"data": [...]} file, or [] if it is missing or unreadable."""
+    try:
+        doc = read_json(path)
+    except Exception as e:
+        logger.debug(f"Error reading {path}: {e}")
+        return []
+    data = doc.get('data', []) if isinstance(doc, dict) else []
+    return data if isinstance(data, list) else []
+
+
+def _collect_taken_prefixes(data, category_id, prefix_length: int):
+    """Prefixes in use by repeaters (minus removed ones) and reserved prefixes.
+
+    Returns (used_keys, reserved_set), or (None, None) if the nodes data is unusable.
+    """
     contacts = data.get("data", []) if isinstance(data, dict) else data
     if not isinstance(contacts, list):
-        return None
+        return None, None
 
-    # Filter to repeaters only and normalize field names
-    repeaters = []
+    removed_set = set()
+    for node in _read_doc_list(get_removed_nodes_file_for_category(category_id)):
+        node_pk = (node.get('public_key') or '').upper()
+        node_name = (node.get('name') or '').strip()
+        if node_pk and node_name:
+            removed_set.add((node_pk, node_name))
+
+    used_keys = set()
     for contact in contacts:
         if not isinstance(contact, dict):
             continue
-        # Normalize field names (normalize_node is defined later in this file)
         normalize_node(contact)
-        # Only include repeaters (device_role == 2)
-        if contact.get('device_role') == 2:
-            repeaters.append(contact)
-
-    # Load removed nodes to exclude them (category-specific)
-    removed_set = set()
-    removed_nodes_file = get_removed_nodes_file_for_category(category_id)
-    if os.path.exists(removed_nodes_file):
-        try:
-            with open(removed_nodes_file, 'r') as f:
-                removed_data = json.load(f)
-                for node in removed_data.get('data', []):
-                    node_prefix = node.get('public_key', '').upper() if node.get('public_key') else ''
-                    node_name = node.get('name', '').strip()
-                    if node_prefix and node_name:
-                        removed_set.add((node_prefix, node_name))
-        except Exception:
-            pass
-
-    # Get all currently used prefixes (excluding removed nodes)
-    used_keys = set()
-    for contact in repeaters:
+        if contact.get('device_role') != 2:
+            continue
         full_pk = str(contact.get('public_key') or '').strip().upper()
-        contact_name = contact.get('name', '').strip()
-        if full_pk and (full_pk, contact_name) in removed_set:
+        if full_pk and (full_pk, (contact.get('name') or '').strip()) in removed_set:
             continue
         up = _repeater_used_prefix(contact, prefix_length)
         if up:
             used_keys.add(up)
 
-    # Load reserved nodes (category-specific)
     reserved_set = set()
-    reserved_nodes_file = get_reserved_nodes_file_for_category(category_id)
-    if os.path.exists(reserved_nodes_file):
-        try:
-            with open(reserved_nodes_file, 'r') as f:
-                reserved_data = json.load(f)
-                for node in reserved_data.get('data', []):
-                    prefix = (node.get('prefix') or '').upper()
-                    if prefix:
-                        reserved_set.add(prefix[:prefix_length])
-        except Exception as e:
-            logger.debug(f"Error reading reservedNodes.json: {e}")
+    for node in _read_doc_list(get_reserved_nodes_file_for_category(category_id)):
+        prefix = (node.get('prefix') or '').upper()
+        if prefix:
+            reserved_set.add(prefix[:prefix_length])
 
-    # Generate all possible hex prefixes of the configured length and find unused ones.
-    # Exclude any prefixes whose first byte is 00 or FF, regardless of total prefix size.
-    total_keys = 16 ** prefix_length
+    return used_keys, reserved_set
 
-    unused_keys = []
-    for i in range(total_keys):
-        hex_key = f"{i:0{prefix_length}X}"
-        # Skip anything starting with 00 or FF (first byte)
-        if prefix_length >= 2:
-            first_byte = hex_key[:2]
-            if first_byte in {"00", "FF"}:
-                continue
-        else:
-            # For 1-byte prefixes (2 hex chars), treat 0x00 and 0xFF as excluded.
-            if hex_key in {"00", "FF"}:
-                continue
-        if (hex_key not in used_keys) and (hex_key not in reserved_set):
-            unused_keys.append(hex_key)
 
-    if unused_keys:
-        return sorted(unused_keys)
-    return []
+def _unused_under(hex_prefix: str, prefix_length: int, taken: set) -> list[str]:
+    """Free full-length keys starting with hex_prefix ('' for the whole space), sorted.
+
+    Cost is the size of that subspace, so callers must keep it small.
+    """
+    suffix_length = prefix_length - len(hex_prefix)
+    keys = []
+    for i in range(16 ** suffix_length):
+        hex_key = hex_prefix + (f"{i:0{suffix_length}X}" if suffix_length else "")
+        if hex_key[:2] in EXCLUDED_FIRST_BYTES or hex_key in taken:
+            continue
+        keys.append(hex_key)
+    return keys
+
+
+async def _taken_for_context(ctx, prefix_length: int | None = None):
+    """(taken prefixes, prefix_length) for the invoking category, or (None, None)."""
+    data = await get_nodes_data_for_context(ctx)
+    if data is None:
+        return None, None
+    category_id = await get_category_id_from_context(ctx)
+    if prefix_length is None:
+        prefix_length = get_prefix_length_for_category(category_id)
+    used_keys, reserved_set = _collect_taken_prefixes(data, category_id, prefix_length)
+    if used_keys is None:
+        return None, None
+    return used_keys | reserved_set, prefix_length
+
+
+async def is_prefix_available_for_context(ctx, hex_prefix: str, days=14) -> bool | None:
+    """Whether a prefix is free in the invoking category.
+
+    A full-length prefix is available if no active repeater uses it and it isn't
+    reserved. A shorter prefix is available if at least one full-length key under
+    it is. Counts instead of enumerating, so it's cheap at any hash size.
+    Returns None if the nodes data couldn't be loaded.
+    """
+    taken, prefix_length = await _taken_for_context(ctx)
+    if taken is None:
+        return None
+    hex_prefix = (hex_prefix or '').upper().strip()
+    if not hex_prefix or len(hex_prefix) > prefix_length or hex_prefix[:2] in EXCLUDED_FIRST_BYTES:
+        return False
+    if not all(c in '0123456789ABCDEF' for c in hex_prefix):
+        return False
+    if len(hex_prefix) == prefix_length:
+        return hex_prefix not in taken
+    capacity = 16 ** (prefix_length - len(hex_prefix))
+    taken_under = sum(1 for k in taken if len(k) == prefix_length and k.startswith(hex_prefix))
+    return taken_under < capacity
+
+
+async def get_unused_keys_for_context(ctx, days=14):
+    """All unused keys for the invoking category, sorted.
+
+    This lists the whole key space (16.7M entries at hash_size=3), so prefer
+    is_prefix_available_for_context or get_unused_keys_with_prefix.
+    """
+    taken, prefix_length = await _taken_for_context(ctx)
+    if taken is None:
+        return None
+    return _unused_under("", prefix_length, taken)
 
 
 async def get_unused_keys_with_prefix(ctx, hex_prefix, days=14):
     """Get unused keys that start with the given hex prefix.
     hex_prefix can be 2, 4, or 6 chars to match hash_size (1, 2, or 3 bytes).
-    Avoids building the full key list for hash_size=3; iterates only over keys with this prefix.
+    Only iterates over keys with this prefix.
     Returns list of full unused keys starting with hex_prefix, or None on error.
     """
-    data = await get_nodes_data_for_context(ctx)
-    if data is None:
+    taken, prefix_length = await _taken_for_context(ctx)
+    if taken is None:
         return None
-
-    category_id = await get_category_id_from_context(ctx)
-    prefix_length = get_prefix_length_for_category(category_id)
-
-    contacts = data.get("data", []) if isinstance(data, dict) else data
-    if not isinstance(contacts, list):
-        return None
-
-    repeaters = []
-    for contact in contacts:
-        if not isinstance(contact, dict):
-            continue
-        normalize_node(contact)
-        if contact.get('device_role') == 2:
-            repeaters.append(contact)
-
-    removed_set = set()
-    removed_nodes_file = get_removed_nodes_file_for_category(category_id)
-    if os.path.exists(removed_nodes_file):
-        try:
-            with open(removed_nodes_file, 'r') as f:
-                removed_data = json.load(f)
-                for node in removed_data.get('data', []):
-                    node_prefix = node.get('public_key', '').upper() if node.get('public_key') else ''
-                    node_name = node.get('name', '').strip()
-                    if node_prefix and node_name:
-                        removed_set.add((node_prefix, node_name))
-        except Exception:
-            pass
-
-    used_keys = set()
-    for contact in repeaters:
-        full_pk = str(contact.get('public_key') or '').strip().upper()
-        contact_name = contact.get('name', '').strip()
-        if full_pk and (full_pk, contact_name) in removed_set:
-            continue
-        up = _repeater_used_prefix(contact, prefix_length)
-        if up:
-            used_keys.add(up)
-
-    reserved_set = set()
-    reserved_nodes_file = get_reserved_nodes_file_for_category(category_id)
-    if os.path.exists(reserved_nodes_file):
-        try:
-            with open(reserved_nodes_file, 'r') as f:
-                reserved_data = json.load(f)
-                for node in reserved_data.get('data', []):
-                    prefix = (node.get('prefix') or '').upper()
-                    if prefix:
-                        reserved_set.add(prefix[:prefix_length])
-        except Exception as e:
-            logger.debug(f"Error reading reservedNodes.json: {e}")
 
     hex_prefix = hex_prefix.upper().strip()
     prefix_len = len(hex_prefix)
@@ -493,19 +470,9 @@ async def get_unused_keys_with_prefix(ctx, hex_prefix, days=14):
         return []
     if not all(c in '0123456789ABCDEF' for c in hex_prefix):
         return []
-    if hex_prefix[:2] in {"00", "FF"}:
+    if hex_prefix[:2] in EXCLUDED_FIRST_BYTES:
         return []
-
-    suffix_length = prefix_length - prefix_len
-    suffix_count = 16 ** suffix_length
-    unused_keys = []
-    for i in range(suffix_count):
-        suffix_hex = f"{i:0{suffix_length}X}" if suffix_length else ""
-        hex_key = hex_prefix + suffix_hex
-        if (hex_key not in used_keys) and (hex_key not in reserved_set):
-            unused_keys.append(hex_key)
-
-    return sorted(unused_keys) if unused_keys else []
+    return _unused_under(hex_prefix, prefix_length, taken)
 
 
 async def get_used_full_prefixes_for_context(ctx, days=14):
@@ -514,136 +481,20 @@ async def get_used_full_prefixes_for_context(ctx, days=14):
     data = await get_nodes_data_for_context(ctx)
     if data is None:
         return None, None
-
     category_id = await get_category_id_from_context(ctx)
     prefix_length = get_prefix_length_for_category(category_id)
-
-    contacts = data.get("data", []) if isinstance(data, dict) else data
-    if not isinstance(contacts, list):
+    used_keys, _ = _collect_taken_prefixes(data, category_id, prefix_length)
+    if used_keys is None:
         return None, None
-
-    repeaters = []
-    for contact in contacts:
-        if not isinstance(contact, dict):
-            continue
-        normalize_node(contact)
-        if contact.get("device_role") == 2:
-            repeaters.append(contact)
-
-    removed_set = set()
-    removed_nodes_file = get_removed_nodes_file_for_category(category_id)
-    if os.path.exists(removed_nodes_file):
-        try:
-            with open(removed_nodes_file, "r") as f:
-                removed_data = json.load(f)
-                for node in removed_data.get("data", []):
-                    node_prefix = node.get("public_key", "").upper() if node.get("public_key") else ""
-                    node_name = node.get("name", "").strip()
-                    if node_prefix and node_name:
-                        removed_set.add((node_prefix, node_name))
-        except Exception:
-            pass
-
-    used_keys = set()
-    for contact in repeaters:
-        full_pk = str(contact.get("public_key") or "").strip().upper()
-        contact_name = contact.get("name", "").strip()
-        if full_pk and (full_pk, contact_name) in removed_set:
-            continue
-        up = _repeater_used_prefix(contact, prefix_length)
-        if up:
-            used_keys.add(up)
-
     return used_keys, prefix_length
 
 
 async def get_unused_keys_for_1byte(ctx, days=14):
-    """Get unused keys based on the category where the command was invoked"""
-    data = await get_nodes_data_for_context(ctx)
-    if data is None:
+    """Unused 1-byte (2 hex char) prefixes for the invoking category."""
+    taken, prefix_length = await _taken_for_context(ctx, prefix_length=2)
+    if taken is None:
         return None
-
-    category_id = await get_category_id_from_context(ctx)
-    prefix_length = 2
-
-    # Load all repeaters (not filtered by days) to include future timestamps
-    contacts = data.get("data", []) if isinstance(data, dict) else data
-    if not isinstance(contacts, list):
-        return None
-
-    # Filter to repeaters only and normalize field names
-    repeaters = []
-    for contact in contacts:
-        if not isinstance(contact, dict):
-            continue
-        # Normalize field names (normalize_node is defined later in this file)
-        normalize_node(contact)
-        # Only include repeaters (device_role == 2)
-        if contact.get('device_role') == 2:
-            repeaters.append(contact)
-
-    # Load removed nodes to exclude them (category-specific)
-    removed_set = set()
-    removed_nodes_file = get_removed_nodes_file_for_category(category_id)
-    if os.path.exists(removed_nodes_file):
-        try:
-            with open(removed_nodes_file, 'r') as f:
-                removed_data = json.load(f)
-                for node in removed_data.get('data', []):
-                    node_prefix = node.get('public_key', '').upper() if node.get('public_key') else ''
-                    node_name = node.get('name', '').strip()
-                    if node_prefix and node_name:
-                        removed_set.add((node_prefix, node_name))
-        except Exception:
-            pass
-
-    # Get all currently used prefixes (excluding removed nodes)
-    used_keys = set()
-    for contact in repeaters:
-        full_pk = str(contact.get('public_key') or '').strip().upper()
-        contact_name = contact.get('name', '').strip()
-        if full_pk and (full_pk, contact_name) in removed_set:
-            continue
-        up = _repeater_used_prefix(contact, prefix_length)
-        if up:
-            used_keys.add(up)
-
-    # Load reserved nodes (category-specific)
-    reserved_set = set()
-    reserved_nodes_file = get_reserved_nodes_file_for_category(category_id)
-    if os.path.exists(reserved_nodes_file):
-        try:
-            with open(reserved_nodes_file, 'r') as f:
-                reserved_data = json.load(f)
-                for node in reserved_data.get('data', []):
-                    prefix = (node.get('prefix') or '').upper()
-                    if prefix:
-                        reserved_set.add(prefix[:prefix_length])
-        except Exception as e:
-            logger.debug(f"Error reading reservedNodes.json: {e}")
-
-    # Generate all possible hex prefixes of the configured length and find unused ones.
-    # Exclude any prefixes whose first byte is 00 or FF, regardless of total prefix size.
-    total_keys = 16 ** prefix_length
-
-    unused_keys = []
-    for i in range(total_keys):
-        hex_key = f"{i:0{prefix_length}X}"
-        # Skip anything starting with 00 or FF (first byte)
-        if prefix_length >= 2:
-            first_byte = hex_key[:2]
-            if first_byte in {"00", "FF"}:
-                continue
-        else:
-            # For 1-byte prefixes (2 hex chars), treat 0x00 and 0xFF as excluded.
-            if hex_key in {"00", "FF"}:
-                continue
-        if (hex_key not in used_keys) and (hex_key not in reserved_set):
-            unused_keys.append(hex_key)
-
-    if unused_keys:
-        return sorted(unused_keys)
-    return []
+    return _unused_under("", prefix_length, taken)
 
 
 # ============================================================================

@@ -18,7 +18,7 @@ from bot.core import client, logger, CHECK, CROSS, EMOJIS, category_check, pendi
 from bot.utils import (
     get_nodes_data_for_context,
     get_repeater_for_context,
-    get_unused_keys_for_context,
+    is_prefix_available_for_context,
     get_reserved_nodes_file_for_context,
     get_removed_nodes_file_for_context,
     get_owner_file_for_context,
@@ -83,14 +83,13 @@ class ReserveRepeaterCommand(lightbulb.SlashCommand, name="reserve",
                     )
                     return
 
-            # Check if prefix is in unused keys (available for reservation) - uses 14 days
-            unused_keys = await get_unused_keys_for_context(ctx, days=14)
-            if unused_keys is None:
+            # Check the prefix is unused and unreserved
+            available = await is_prefix_available_for_context(ctx, hex_prefix, days=14)
+            if available is None:
                 await ctx.respond("Error: Could not check prefix availability. Please try again.", flags=hikari.MessageFlag.EPHEMERAL)
                 return
 
-            # If prefix is not in unused keys, it's not available
-            if hex_prefix not in unused_keys:
+            if not available:
                 await ctx.respond(
                     f"{CROSS} Prefix {hex_prefix} is **NOT AVAILABLE** for reservation.\n"
                     f"*You can only reserve prefixes from the unused keys list. Use `/open` to see available prefixes.*",
