@@ -2,7 +2,7 @@
 """
 Node watcher that monitors nodes.json and automatically:
 1. Moves reserved nodes to offReserved.json when a repeater with the same hex prefix is detected
-2. Removes nodes from removedNodes.json if they've advertised recently
+2. Removes nodes from removedNodes.json if they've advertised since being removed
 3. Adds repeaters to removedNodes.json if they haven't been seen in over 14 days
 """
 
@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import Set, Dict, Optional
 
 from helpers.config_utils import load_config
-from helpers.device_utils import reservation_matches_node
+from helpers.device_utils import iso_to_epoch, node_heard_ts, reservation_matches_node, utc_now_iso
 from helpers.json_store import JsonStoreError, read_json, update_json
 
 # Initialize logging
@@ -196,10 +196,10 @@ class NodeWatcher:
                     # Get the full node data from when we last saw it
                     known_node = self.known_nodes_map.get(missing_key)
                     if known_node:
-                        removed_list.append(known_node.copy())
+                        removed_list.append({**known_node, "removed_at": utc_now_iso()})
                         logger.info(f"Node with public_key {missing_key[:8]} ({known_node.get('name', 'Unknown')}) is no longer in {self.nodes_file} - adding to removed list")
                     else:
-                        removed_list.append({"public_key": missing_key, "name": "Unknown"})
+                        removed_list.append({"public_key": missing_key, "name": "Unknown", "removed_at": utc_now_iso()})
                         logger.info(f"Node with public_key {missing_key[:8]} is no longer in {self.nodes_file} - adding to removed list (no previous data)")
                     removed_public_keys.add(missing_key)
                     added += 1
@@ -209,6 +209,24 @@ class NodeWatcher:
 
         if added:
             logger.info(f"Added {added} missing node(s) to {self.removed_nodes_file}")
+
+    def _advertised_since_removal(self, current_node: Dict, removed_node: Dict) -> bool:
+        """True if the node was heard after it was removed (and recently).
+
+        Entries without removed_at (written before it existed) fall back to the
+        last_seen captured in the removed entry.
+        """
+        if not self.is_node_recently_seen(current_node):
+            return False
+        heard = node_heard_ts(current_node)
+        if heard is None:
+            return False
+        removed_at = iso_to_epoch(removed_node.get('removed_at'))
+        if removed_at is None:
+            removed_at = node_heard_ts(removed_node)
+        if removed_at is None:
+            return True  # Nothing to compare against: keep the old behaviour
+        return heard > removed_at
 
     def check_removed_nodes_for_recent_activity(self, nodes_data: Dict):
         """Check if any removed nodes have advertised recently and remove them from removed list"""
@@ -224,10 +242,10 @@ class NodeWatcher:
                 updated_removed_list = []
                 for removed_node in removed_data['data']:
                     current_node = current_nodes_map.get(removed_node.get('public_key', ''))
-                    if current_node and self.is_node_recently_seen(current_node):
+                    if current_node and self._advertised_since_removal(current_node, removed_node):
                         node_hex = current_node.get('public_key', '')[:self.prefix_length].upper()
                         node_name = current_node.get('name', 'Unknown')
-                        logger.info(f"Removed node {node_hex}: {node_name} has advertised recently - removing from removed list")
+                        logger.info(f"Removed node {node_hex}: {node_name} has advertised since it was removed - removing from removed list")
                         continue  # Drop it from the removed list
                     updated_removed_list.append(removed_node)
                 removed_data['data'] = updated_removed_list
@@ -265,7 +283,7 @@ class NodeWatcher:
                     if days_since_seen > REMOVAL_THRESHOLD_DAYS:
                         node_hex = public_key[:self.prefix_length].upper() if len(public_key) >= self.prefix_length else ''
                         logger.info(f"Repeater {node_hex}: {node.get('name', 'Unknown')} has not been seen in {days_since_seen} days (>14 days) - adding to removedNodes")
-                        removed_list.append(node)
+                        removed_list.append({**node, "removed_at": utc_now_iso()})
                         removed_public_keys.add(public_key)  # Avoid duplicates in same batch
                         added += 1
         except (JsonStoreError, OSError) as e:
