@@ -12,6 +12,8 @@ from pathlib import Path
 from meshcoredecoder import MeshCoreDecoder
 from meshcoredecoder.types.enums import PayloadType, DeviceRole
 
+from helpers.json_store import JsonStoreError, empty_doc, file_lock, quarantine_corrupt, read_json, write_json
+
 
 class NodeDataProcessor:
     def __init__(self, log_file=None, api_url=None, output_file=None):
@@ -336,8 +338,15 @@ class NodeDataProcessor:
             existing_path = Path(self.output_file)
             if not existing_path.exists():
                 return
-            with open(existing_path, 'r') as f:
-                data = json.load(f)
+            try:
+                data = read_json(str(existing_path), default=None)
+            except JsonStoreError as e:
+                # Don't start empty and then overwrite the file with only new nodes:
+                # keep the unreadable file for recovery.
+                print(f"Could not parse existing nodes file: {e}")
+                with file_lock(str(existing_path)):
+                    quarantine_corrupt(str(existing_path))
+                return
             if isinstance(data, dict) and 'data' in data and isinstance(data['data'], list):
                 for node in data['data']:
                     pk = node.get('public_key')
@@ -376,8 +385,8 @@ class NodeDataProcessor:
             "data": sorted_nodes
         }
 
-        with open(output_file, 'w') as f:
-            json.dump(data, f, indent=2)
+        with file_lock(output_file):
+            write_json(output_file, data)
 
         # print(f"\nSaved {len(sorted_nodes)} nodes to {output_file}")
         # self._print_stats()
@@ -387,17 +396,11 @@ class NodeDataProcessor:
         if output_file is None:
             output_file = self.output_file
 
-        # Check if file exists
-        output_path = Path(output_file)
-        if not output_path.exists():
-            # Create empty node file structure
-            data = {
-                "timestamp": datetime.now().isoformat() + 'Z',
-                "data": []
-            }
-            with open(output_file, 'w') as f:
-                json.dump(data, f, indent=2)
-            print(f"Created empty node file: {output_file}")
+        # Check if file exists (under the lock so we can't clobber a concurrent first write)
+        with file_lock(output_file):
+            if not Path(output_file).exists():
+                write_json(output_file, empty_doc())
+                print(f"Created empty node file: {output_file}")
 
     def _print_stats(self):
         """Print processing statistics"""

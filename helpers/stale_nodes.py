@@ -10,7 +10,7 @@ import os
 from datetime import datetime, timedelta
 from typing import Any
 
-from helpers.data_utils import load_data_from_json, save_data_to_json
+from helpers.json_store import JsonStoreError, update_json
 
 logger = logging.getLogger(__name__)
 
@@ -129,42 +129,37 @@ def purge_stale_nodes_from_regional_files(
         if not os.path.isfile(filepath):
             continue
 
-        basename = os.path.basename(filepath)
-        dirpath = os.path.dirname(filepath) or root
-
-        data = load_data_from_json(basename, data_dir=dirpath)
-        if data is None:
-            continue
-        nodes = data.get("data", [])
-        if not isinstance(nodes, list):
-            logger.warning("Skipping %s: invalid data format", filepath)
-            continue
-
         kept: list[Any] = []
         removed = 0
-        for node in nodes:
-            if isinstance(node, dict) and _is_stale(node, now, min_age):
-                removed += 1
-            else:
-                kept.append(node)
+        try:
+            with update_json(filepath) as doc:
+                nodes = doc.get("data", []) if isinstance(doc, dict) else None
+                if not isinstance(nodes, list):
+                    logger.warning("Skipping %s: invalid data format", filepath)
+                    continue
 
+                for node in nodes:
+                    if isinstance(node, dict) and _is_stale(node, now, min_age):
+                        removed += 1
+                    else:
+                        kept.append(node)
+
+                if removed:
+                    doc["data"] = kept
+        except (JsonStoreError, OSError) as e:
+            logger.error("Skipping stale purge of %s: %s", filepath, e)
+            continue
+
+        if removed and not quiet:
+            print(f"Purged {removed} stale node(s) from {filepath}")
         if removed:
-            ok = save_data_to_json(
-                kept,
-                filename=basename,
-                data_dir=dirpath,
-                quiet=quiet,
+            logger.info(
+                "Purged %d stale node(s) from %s (%d kept, threshold %d days)",
+                removed,
+                filepath,
+                len(kept),
+                stale_after_days,
             )
-            if ok:
-                logger.info(
-                    "Purged %d stale node(s) from %s (%d kept, threshold %d days)",
-                    removed,
-                    filepath,
-                    len(kept),
-                    stale_after_days,
-                )
-            else:
-                logger.error("Failed to save after purge: %s", filepath)
 
         results.append((filepath, removed, len(kept)))
 

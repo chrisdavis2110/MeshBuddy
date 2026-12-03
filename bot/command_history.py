@@ -14,6 +14,7 @@ import os
 from datetime import datetime, timezone
 from typing import Dict, Optional, Set
 from bot.core import logger
+from helpers.json_store import file_lock, write_json
 
 
 class CommandHistoryTracker:
@@ -39,8 +40,8 @@ class CommandHistoryTracker:
     def _save_history(self):
         """Save command history to file"""
         try:
-            with open(self.history_file, 'w') as f:
-                json.dump(self.history, f, indent=2)
+            with file_lock(self.history_file):
+                write_json(self.history_file, self.history)
         except Exception as e:
             logger.error(f"Error saving command history: {e}")
 

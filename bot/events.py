@@ -9,11 +9,8 @@ Contains event handlers for Discord events:
 - display_owner_info: Display owner information for a repeater.
 """
 
-import json
-import os
 import asyncio
 import threading
-from datetime import datetime
 import hikari
 from bot.core import bot, config, logger, CHECK, CROSS, pending_remove_selections, pending_qr_selections, pending_own_selections, pending_unclaim_selections, pending_owner_selections, pending_release_selections
 from bot.command_history import command_history
@@ -25,6 +22,7 @@ from bot.helpers import (
     process_repeater_unclaim,
     get_owner_info_for_repeater
 )
+from helpers.json_store import read_json, update_json
 from bot.tasks import (
     periodic_channel_update,
     periodic_node_watcher,
@@ -181,15 +179,11 @@ async def on_component_interaction(event: hikari.InteractionCreateEvent):
                         del pending_release_selections[custom_id]
                     else:
                         try:
-                            with open(reserved_nodes_file, "r") as f:
-                                reserved_data = json.load(f)
-                            reserved_data["data"] = [
-                                n for n in reserved_data.get("data", [])
-                                if (n.get("prefix") or "").upper() != hex_prefix
-                            ]
-                            reserved_data["timestamp"] = datetime.now().isoformat()
-                            with open(reserved_nodes_file, "w") as f:
-                                json.dump(reserved_data, f, indent=2)
+                            with update_json(reserved_nodes_file) as reserved_data:
+                                reserved_data["data"] = [
+                                    n for n in reserved_data["data"]
+                                    if (n.get("prefix") or "").upper() != hex_prefix
+                                ]
                             channel = await bot.rest.fetch_channel(interaction.channel_id)
                             category_id = getattr(channel, "parent_id", None)
                             if category_id:
@@ -322,11 +316,9 @@ async def on_reaction_add(event: hikari.GuildReactionAddEvent):
 
         # Load reaction roles mappings
         roles_file = "reaction_roles.json"
-        if not os.path.exists(roles_file):
+        roles_data = read_json(roles_file, default=None)
+        if not roles_data:
             return
-
-        with open(roles_file, 'r') as f:
-            roles_data = json.load(f)
 
         # Find mapping for this message and emoji
         message_id = str(event.message_id)
@@ -380,11 +372,9 @@ async def on_reaction_remove(event: hikari.GuildReactionDeleteEvent):
     try:
         # Load reaction roles mappings
         roles_file = "reaction_roles.json"
-        if not os.path.exists(roles_file):
+        roles_data = read_json(roles_file, default=None)
+        if not roles_data:
             return
-
-        with open(roles_file, 'r') as f:
-            roles_data = json.load(f)
 
         # Find mapping for this message and emoji
         message_id = str(event.message_id)

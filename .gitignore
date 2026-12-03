@@ -14,3 +14,7 @@ last_update*
 reaction*.json
 command_history.json
 secrets.json
+# helpers/json_store.py artifacts
+*.json.lock
+.*.json.*.tmp
+*.json.corrupt-*

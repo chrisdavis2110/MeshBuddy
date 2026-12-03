@@ -5,9 +5,11 @@ import json
 import shutil
 import logging
 import argparse
+import contextlib
 import requests
 from datetime import datetime, timezone
-from helpers import load_config, get_data_dir, save_data_to_json, load_data_from_json, compare_data
+from helpers import load_config, get_data_dir, save_data_to_json, compare_data
+from helpers.json_store import JsonStoreError, file_lock, read_json
 
 config = load_config()
 logger = logging.getLogger(__name__)
@@ -215,174 +217,185 @@ def update_nodes_data(summary_file="update_summary.txt", data_dir=None, initial=
         all_summaries = []
         success_count = 0
         for category_id, section in category_sections:
-            print(f"=== Processing category {category_id} ({section}) ===")
+            # Holds this category's nodes-file lock from load (step 2) to save (step 6)
+            with contextlib.ExitStack() as nodes_lock:
+                print(f"=== Processing category {category_id} ({section}) ===")
 
-            # Get IATA codes and nodes_file for this category
-            iata = config.get(section, "iata")
-            nodes_file = config.get(section, "nodes_file")
+                # Get IATA codes and nodes_file for this category
+                iata = config.get(section, "iata")
+                nodes_file = config.get(section, "nodes_file")
 
-            # Build the full API URL
-            api_url = url_base + iata
-             # Add updated_since parameter only for incremental updates (not initial)
-            if not initial and last_timestamp:
-                # Check if URL already has query parameters
-                separator = "&" if "?" in api_url else "?"
-                api_url = api_url + separator + f"updated_since={last_timestamp}"
-            print(f"API URL: {api_url}")
+                # Build the full API URL
+                api_url = url_base + iata
+                 # Add updated_since parameter only for incremental updates (not initial)
+                if not initial and last_timestamp:
+                    # Check if URL already has query parameters
+                    separator = "&" if "?" in api_url else "?"
+                    api_url = api_url + separator + f"updated_since={last_timestamp}"
+                print(f"API URL: {api_url}")
 
-            # Step 1: Get new data from API
-            print(f"1. Fetching data from API for {iata}...")
-            new_data = get_data_from_mqtt(api_url)
-            if new_data is None:
-                print(f"Failed to get data from API for category {category_id}")
-                continue
+                # Step 1: Get new data from API
+                print(f"1. Fetching data from API for {iata}...")
+                new_data = get_data_from_mqtt(api_url)
+                if new_data is None:
+                    print(f"Failed to get data from API for category {category_id}")
+                    continue
 
-            # Extract the actual data array if it's wrapped
-            # Handle different API response formats:
-            # Format 1: {"data": {"nodes": [...]}} -> extract nodes array
-            # Format 2: {"data": [...]} -> extract data array
-            # Format 3: Already a list -> use as is
-            # Format 4: {"nodes": [...]} -> extract nodes array
-            original_data = new_data
-            original_type = type(new_data).__name__
+                # Extract the actual data array if it's wrapped
+                # Handle different API response formats:
+                # Format 1: {"data": {"nodes": [...]}} -> extract nodes array
+                # Format 2: {"data": [...]} -> extract data array
+                # Format 3: Already a list -> use as is
+                # Format 4: {"nodes": [...]} -> extract nodes array
+                original_data = new_data
+                original_type = type(new_data).__name__
 
-            if isinstance(new_data, list):
-                # Already a list, use as is
-                print(f"Data is already a list with {len(new_data)} items")
-                pass
-            elif isinstance(new_data, dict):
-                print(f"Data is a dict with keys: {list(new_data.keys())}")
-                if "data" in new_data:
-                    if isinstance(new_data["data"], dict) and "nodes" in new_data["data"]:
-                        # Nested format: data.nodes
-                        print("Extracting from nested format: data.nodes")
-                        new_data = new_data["data"]["nodes"]
-                    elif isinstance(new_data["data"], list):
-                        # Flat format: data is already an array
-                        print("Extracting from flat format: data")
-                        new_data = new_data["data"]
+                if isinstance(new_data, list):
+                    # Already a list, use as is
+                    print(f"Data is already a list with {len(new_data)} items")
+                    pass
+                elif isinstance(new_data, dict):
+                    print(f"Data is a dict with keys: {list(new_data.keys())}")
+                    if "data" in new_data:
+                        if isinstance(new_data["data"], dict) and "nodes" in new_data["data"]:
+                            # Nested format: data.nodes
+                            print("Extracting from nested format: data.nodes")
+                            new_data = new_data["data"]["nodes"]
+                        elif isinstance(new_data["data"], list):
+                            # Flat format: data is already an array
+                            print("Extracting from flat format: data")
+                            new_data = new_data["data"]
+                        else:
+                            logger.error(f"Unexpected 'data' value type: {type(new_data['data'])}")
+                            logger.error(f"Data keys: {list(new_data.keys())}")
+                            if isinstance(new_data["data"], dict):
+                                logger.error(f"Data dict keys: {list(new_data['data'].keys())}")
+                            continue
+                    elif "nodes" in new_data:
+                        # Direct nodes key
+                        print("Extracting from direct nodes key")
+                        new_data = new_data["nodes"]
                     else:
-                        logger.error(f"Unexpected 'data' value type: {type(new_data['data'])}")
-                        logger.error(f"Data keys: {list(new_data.keys())}")
-                        if isinstance(new_data["data"], dict):
-                            logger.error(f"Data dict keys: {list(new_data['data'].keys())}")
+                        logger.error(f"Unexpected dict structure. Keys: {list(new_data.keys())}")
+                        logger.error(f"Sample of data structure: {str(new_data)[:500]}")
                         continue
-                elif "nodes" in new_data:
-                    # Direct nodes key
-                    print("Extracting from direct nodes key")
-                    new_data = new_data["nodes"]
                 else:
-                    logger.error(f"Unexpected dict structure. Keys: {list(new_data.keys())}")
-                    logger.error(f"Sample of data structure: {str(new_data)[:500]}")
+                    logger.error(f"Unexpected data format. Expected list or dict, got {type(new_data)}")
+                    logger.error(f"Data type: {type(new_data)}, Value preview: {str(new_data)[:200]}")
                     continue
-            else:
-                logger.error(f"Unexpected data format. Expected list or dict, got {type(new_data)}")
-                logger.error(f"Data type: {type(new_data)}, Value preview: {str(new_data)[:200]}")
-                continue
 
-            # Ensure we have a list/array format
-            if not isinstance(new_data, list):
-                logger.error(f"After extraction, expected list but got {type(new_data)}")
-                logger.error(f"Original data type: {type(original_data)}")
-                logger.error(f"Original data keys (if dict): {list(original_data.keys()) if isinstance(original_data, dict) else 'N/A'}")
-                continue
-
-            # Step 2: Load existing nodes file
-            print(f"2. Loading existing {nodes_file}...")
-            old_data = load_data_from_json(nodes_file, data_dir)
-            existing_nodes = old_data.get("data", []) if old_data else []
-
-            # Step 3: Merge or replace nodes based on mode
-            if initial:
-                # Initial mode: replace all nodes with new data
-                print(f"3. Initial mode: saving all {len(new_data)} nodes to {nodes_file}...")
-                merged_nodes = new_data
-            else:
-                # Incremental mode: merge new nodes with existing by public_key
-                print(f"3. Incremental mode: merging {len(new_data)} new nodes with {len(existing_nodes)} existing nodes...")
-                merged_nodes = merge_nodes_by_key(existing_nodes, new_data)
-                print(f"   Merged result: {len(merged_nodes)} total nodes")
-
-            # Step 4: Compare the data for reporting (use category hash_size for prefix length)
-            try:
-                hash_size = config.getint(section, "hash_size", fallback=2)
-            except (ValueError, TypeError):
-                hash_size = 2
-            hash_size = max(1, min(3, hash_size))
-            prefix_length = hash_size * 2
-            print("4. Comparing new data with existing data...")
-            comparison_result = compare_data(new_data, old_data, prefix_length=prefix_length)
-
-            # Step 5: Save comparison results to updated.json (category-specific)
-            updated_file = f"updated_{nodes_file.replace('.json', '')}.json"
-            updated_path = os.path.join(data_dir, updated_file)
-            print(f"5. Saving comparison results to {updated_path}...")
-            try:
-                comparison_with_timestamp = {
-                    "timestamp": datetime.now().isoformat(),
-                    "category_id": category_id,
-                    "iata": iata,
-                    "comparison": comparison_result
-                }
-
-                with open(updated_path, 'w') as f:
-                    json.dump(comparison_with_timestamp, f, indent=2)
-
-                print(f"Comparison results saved to {updated_path}")
-            except Exception as e:
-                logger.error(f"Error saving comparison results: {str(e)}")
-                continue
-
-            # Step 6: Save merged nodes to nodes file
-            nodes_path = os.path.join(data_dir, nodes_file)
-            print(f"6. Saving merged nodes to {nodes_path}...")
-            try:
-                # Use save_data_to_json which wraps in timestamp structure
-                if not save_data_to_json(merged_nodes, nodes_file, data_dir):
-                    print(f"Failed to save merged nodes for category {category_id}")
+                # Ensure we have a list/array format
+                if not isinstance(new_data, list):
+                    logger.error(f"After extraction, expected list but got {type(new_data)}")
+                    logger.error(f"Original data type: {type(original_data)}")
+                    logger.error(f"Original data keys (if dict): {list(original_data.keys()) if isinstance(original_data, dict) else 'N/A'}")
                     continue
-                print(f"Successfully saved {len(merged_nodes)} nodes to {nodes_path}")
-            except Exception as e:
-                logger.error(f"Error saving nodes to {nodes_path}: {str(e)}")
-                continue
 
-            # # Step 7: Build summary for this category
-            # category_summary = []
-            # category_summary.append(f"\n=== UPDATE SUMMARY - Category {category_id} ({iata}) ===")
-            # category_summary.append(f"Nodes file: {nodes_file}")
-            # category_summary.append(f"Timestamp: {datetime.now().strftime('%B %d, %Y %I:%M %p')}")
-            # category_summary.append("")
+                # Step 2: Load existing nodes file, holding its lock until the merged result is saved
+                # so changes from other writers (MQTT processor, stale purge) aren't lost
+                print(f"2. Loading existing {nodes_file}...")
+                nodes_path = os.path.join(data_dir, nodes_file)
+                nodes_lock.enter_context(file_lock(nodes_path))
+                try:
+                    old_data = read_json(nodes_path, default=None)
+                except JsonStoreError as e:
+                    # Never merge an update into "nothing": that would overwrite every existing node
+                    logger.error(f"{e} - skipping category {category_id} so existing nodes are not overwritten")
+                    continue
+                existing_nodes = old_data.get("data", []) if old_data else []
 
-            # if comparison_result.get('new_contacts'):
-            #     category_summary.append(f"New contacts ({len(comparison_result.get('new_contacts', []))}):")
-            #     for contact in comparison_result['new_contacts']:
-            #         prefix = contact.get('public_key', '')[:2] if contact.get('public_key') else '??'
-            #         name = contact.get('name', 'Unknown')
-            #         line = f"- {prefix}: {name}"
-            #         category_summary.append(line)
+                # Step 3: Merge or replace nodes based on mode
+                if initial:
+                    # Initial mode: replace all nodes with new data
+                    print(f"3. Initial mode: saving all {len(new_data)} nodes to {nodes_file}...")
+                    merged_nodes = new_data
+                else:
+                    # Incremental mode: merge new nodes with existing by public_key
+                    print(f"3. Incremental mode: merging {len(new_data)} new nodes with {len(existing_nodes)} existing nodes...")
+                    merged_nodes = merge_nodes_by_key(existing_nodes, new_data)
+                    print(f"   Merged result: {len(merged_nodes)} total nodes")
 
-            # if comparison_result.get('duplicate_keys'):
-            #     category_summary.append(f"Duplicate keys ({len(comparison_result.get('duplicate_keys', []))}):")
-            #     for key, name in comparison_result['duplicate_keys']:
-            #         line = f"- {key}: {name}"
-            #         category_summary.append(line)
+                # Step 4: Compare the data for reporting (use category hash_size for prefix length)
+                try:
+                    hash_size = config.getint(section, "hash_size", fallback=2)
+                except (ValueError, TypeError):
+                    hash_size = 2
+                hash_size = max(1, min(3, hash_size))
+                prefix_length = hash_size * 2
+                print("4. Comparing new data with existing data...")
+                comparison_result = compare_data(new_data, old_data, prefix_length=prefix_length)
 
-            # if comparison_result.get('removed_contacts'):
-            #     category_summary.append(f"Removed contacts ({len(comparison_result.get('removed_contacts', []))}):")
-            #     for key in comparison_result['removed_contacts']:
-            #         # Display only first 2 characters for readability
-            #         prefix = key[:2] if len(key) >= 2 else key
-            #         line = f"- {prefix}"
-            #         category_summary.append(line)
+                # Step 5: Save comparison results to updated.json (category-specific)
+                updated_file = f"updated_{nodes_file.replace('.json', '')}.json"
+                updated_path = os.path.join(data_dir, updated_file)
+                print(f"5. Saving comparison results to {updated_path}...")
+                try:
+                    comparison_with_timestamp = {
+                        "timestamp": datetime.now().isoformat(),
+                        "category_id": category_id,
+                        "iata": iata,
+                        "comparison": comparison_result
+                    }
 
-            # category_summary.append("")
-            # category_summary.append(f"Update completed successfully for category {category_id}!")
-            # all_summaries.extend(category_summary)
+                    with open(updated_path, 'w') as f:
+                        json.dump(comparison_with_timestamp, f, indent=2)
 
-            # Print summary for this category
-            # print("\n" + "\n".join(category_summary))
-            print(f"Update completed successfully for category {category_id}!\n")
-            success_count += 1
+                    print(f"Comparison results saved to {updated_path}")
+                except Exception as e:
+                    logger.error(f"Error saving comparison results: {str(e)}")
+                    continue
+
+                # Step 6: Save merged nodes to nodes file
+                nodes_path = os.path.join(data_dir, nodes_file)
+                print(f"6. Saving merged nodes to {nodes_path}...")
+                try:
+                    # Use save_data_to_json which wraps in timestamp structure
+                    if not save_data_to_json(merged_nodes, nodes_file, data_dir):
+                        print(f"Failed to save merged nodes for category {category_id}")
+                        continue
+                    print(f"Successfully saved {len(merged_nodes)} nodes to {nodes_path}")
+                except Exception as e:
+                    logger.error(f"Error saving nodes to {nodes_path}: {str(e)}")
+                    continue
+                nodes_lock.close()  # Release the nodes-file lock before the summary work
+
+                # # Step 7: Build summary for this category
+                # category_summary = []
+                # category_summary.append(f"\n=== UPDATE SUMMARY - Category {category_id} ({iata}) ===")
+                # category_summary.append(f"Nodes file: {nodes_file}")
+                # category_summary.append(f"Timestamp: {datetime.now().strftime('%B %d, %Y %I:%M %p')}")
+                # category_summary.append("")
+
+                # if comparison_result.get('new_contacts'):
+                #     category_summary.append(f"New contacts ({len(comparison_result.get('new_contacts', []))}):")
+                #     for contact in comparison_result['new_contacts']:
+                #         prefix = contact.get('public_key', '')[:2] if contact.get('public_key') else '??'
+                #         name = contact.get('name', 'Unknown')
+                #         line = f"- {prefix}: {name}"
+                #         category_summary.append(line)
+
+                # if comparison_result.get('duplicate_keys'):
+                #     category_summary.append(f"Duplicate keys ({len(comparison_result.get('duplicate_keys', []))}):")
+                #     for key, name in comparison_result['duplicate_keys']:
+                #         line = f"- {key}: {name}"
+                #         category_summary.append(line)
+
+                # if comparison_result.get('removed_contacts'):
+                #     category_summary.append(f"Removed contacts ({len(comparison_result.get('removed_contacts', []))}):")
+                #     for key in comparison_result['removed_contacts']:
+                #         # Display only first 2 characters for readability
+                #         prefix = key[:2] if len(key) >= 2 else key
+                #         line = f"- {prefix}"
+                #         category_summary.append(line)
+
+                # category_summary.append("")
+                # category_summary.append(f"Update completed successfully for category {category_id}!")
+                # all_summaries.extend(category_summary)
+
+                # Print summary for this category
+                # print("\n" + "\n".join(category_summary))
+                print(f"Update completed successfully for category {category_id}!\n")
+                success_count += 1
 
         # Save timestamp after successful runs
         if success_count > 0:

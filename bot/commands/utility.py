@@ -13,6 +13,7 @@ import hikari
 import lightbulb
 from concurrent.futures import ThreadPoolExecutor
 from bot.core import client, logger, CROSS, CHECK, category_check, EMOJIS, pending_qr_selections
+from helpers.json_store import file_lock, write_json
 from bot.utils import (
     get_repeater_for_context,
     get_removed_nodes_file_for_context,
@@ -117,8 +118,8 @@ def load_secrets_from_file(secrets_file="secrets.json"):
 def save_secrets_to_file(secrets, secrets_file="secrets.json"):
     """Save channel secrets to secrets.json file"""
     try:
-        with open(secrets_file, 'w') as f:
-            json.dump(secrets, f, indent=2)
+        with file_lock(secrets_file):
+            write_json(secrets_file, secrets)
         return True
     except Exception as e:
         logger.error(f"Error saving {secrets_file}: {e}")

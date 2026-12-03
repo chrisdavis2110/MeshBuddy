@@ -19,11 +19,11 @@ import json
 import os
 import io
 import urllib.parse
-from datetime import datetime
 import qrcode
 import hikari
 import lightbulb
 from bot.core import bot, config, logger, CHECK, CROSS, WARN
+from helpers.json_store import read_json, update_json
 from bot.utils import (
     get_owner_file_for_context,
     get_owner_file_for_category,
@@ -253,7 +253,7 @@ async def can_user_remove_repeater(repeater, user_id: int, ctx_or_interaction) -
     Args:
         repeater: The repeater node to check
         user_id: The Discord user ID of the person trying to remove
-        ctx_or_interaction: Context or interaction object for getting category info
+        ctx_or_interaction: Context or interaction object for getting channel info
 
     Returns:
         Tuple of (can_remove: bool, reason: str)
@@ -308,9 +308,9 @@ async def can_user_remove_repeater(repeater, user_id: int, ctx_or_interaction) -
 
 
 async def process_repeater_ownership(selected_repeater, ctx_or_interaction):
-    """Process the ownership claim of a repeater and add to repeaterOwners.json (category-specific)"""
+    """Process the ownership claim of a repeater and add to repeaterOwners.json"""
     try:
-        # Get category-specific owner file
+        # Get owner file
         if isinstance(ctx_or_interaction, lightbulb.Context):
             owner_file = await get_owner_file_for_context(ctx_or_interaction)
             username = ctx_or_interaction.user.username if ctx_or_interaction.user else "Unknown"
@@ -362,39 +362,25 @@ async def process_repeater_ownership(selected_repeater, ctx_or_interaction):
                 await ctx_or_interaction.respond(error_msg, flags=hikari.MessageFlag.EPHEMERAL)
             return
 
-        # Load or create owner file
-        if os.path.exists(owner_file):
-            try:
-                with open(owner_file, 'r') as f:
-                    content = f.read().strip()
-                    if content:
-                        owners_data = json.loads(content)
-                    else:
-                        owners_data = {
-                            "timestamp": datetime.now().isoformat(),
-                            "data": []
-                        }
-            except json.JSONDecodeError:
-                owners_data = {
-                    "timestamp": datetime.now().isoformat(),
-                    "data": []
-                }
-        else:
-            owners_data = {
-                "timestamp": datetime.now().isoformat(),
-                "data": []
-            }
-
-        # Check if this public_key already exists
-        existing_owner = None
-        for owner in owners_data.get('data', []):
-            if owner.get('public_key', '').upper() == public_key.upper():
-                existing_owner = owner
-                break
-
         prefix_length = await get_prefix_length_for_channel_id(ctx_or_interaction.channel_id)
         prefix = public_key[:prefix_length].upper() if public_key else '????'
         name = selected_repeater.get('name', 'Unknown')
+
+        # Check-and-add under the file lock (no awaits inside), so two claims can't both win
+        existing_owner = None
+        with update_json(owner_file) as owners_data:
+            for owner in owners_data['data']:
+                if owner.get('public_key', '').upper() == public_key.upper():
+                    existing_owner = owner
+                    break
+            if not existing_owner:
+                owners_data['data'].append({
+                    "public_key": public_key,
+                    "name": name,
+                    "username": username,  # Actual Discord username
+                    "display_name": display_name,  # Server nickname or display name
+                    "user_id": user_id
+                })
 
         if existing_owner:
             # Already claimed - show who owns it
@@ -414,22 +400,6 @@ async def process_repeater_ownership(selected_repeater, ctx_or_interaction):
             else:
                 await ctx_or_interaction.respond(message, flags=hikari.MessageFlag.EPHEMERAL)
             return
-
-        # Add new owner entry
-        owner_entry = {
-            "public_key": public_key,
-            "name": name,
-            "username": username,  # Actual Discord username
-            "display_name": display_name,  # Server nickname or display name
-            "user_id": user_id
-        }
-
-        owners_data['data'].append(owner_entry)
-        owners_data['timestamp'] = datetime.now().isoformat()
-
-        # Save to file
-        with open(owner_file, 'w') as f:
-            json.dump(owners_data, f, indent=2)
 
         # Try to assign role to user
         guild_id = None
@@ -482,7 +452,7 @@ async def process_repeater_ownership(selected_repeater, ctx_or_interaction):
 
 
 async def process_repeater_removal(selected_repeater, ctx_or_interaction):
-    """Process the removal of a repeater to removedNodes.json (category-specific)"""
+    """Process the removal of a repeater to removedNodes.json"""
     try:
         # Get user ID from context/interaction
         if isinstance(ctx_or_interaction, lightbulb.Context):
@@ -498,7 +468,7 @@ async def process_repeater_removal(selected_repeater, ctx_or_interaction):
                 await ctx_or_interaction.create_initial_response(
                     hikari.ResponseType.MESSAGE_UPDATE,
                     error_message,
-                    components=None,
+                    components=None
                 )
             else:
                 await ctx_or_interaction.respond(error_message, flags=hikari.MessageFlag.EPHEMERAL)
@@ -512,18 +482,17 @@ async def process_repeater_removal(selected_repeater, ctx_or_interaction):
                 await ctx_or_interaction.create_initial_response(
                     hikari.ResponseType.MESSAGE_UPDATE,
                     error_message,
-                    components=None,
+                    components=None
                 )
             else:
                 await ctx_or_interaction.respond(error_message, flags=hikari.MessageFlag.EPHEMERAL)
             return
 
-        # Get category-specific removed nodes file
+        # Get removed nodes file
         if isinstance(ctx_or_interaction, lightbulb.Context):
             removed_nodes_file = await get_removed_nodes_file_for_context(ctx_or_interaction)
         elif hasattr(ctx_or_interaction, 'channel_id'):
-            # For ComponentInteraction, we need to create a temporary context-like object
-            # or fetch the channel to get category
+            # For ComponentInteraction, get file
             try:
                 channel = await bot.rest.fetch_channel(ctx_or_interaction.channel_id)
                 category_id = channel.parent_id
@@ -532,41 +501,21 @@ async def process_repeater_removal(selected_repeater, ctx_or_interaction):
                 removed_nodes_file = "removedNodes.json"  # Fallback to default
         else:
             removed_nodes_file = "removedNodes.json"  # Fallback to default
-        if os.path.exists(removed_nodes_file):
-            try:
-                with open(removed_nodes_file, 'r') as f:
-                    content = f.read().strip()
-                    if content:
-                        removed_data = json.loads(content)
-                    else:
-                        # File is empty, create new structure
-                        removed_data = {
-                            "timestamp": datetime.now().isoformat(),
-                            "data": []
-                        }
-            except json.JSONDecodeError:
-                # File exists but contains invalid JSON, create new structure
-                removed_data = {
-                    "timestamp": datetime.now().isoformat(),
-                    "data": []
-                }
-        else:
-            removed_data = {
-                "timestamp": datetime.now().isoformat(),
-                "data": []
-            }
 
-        # Check if node already exists in removedNodes.json
         selected_prefix = selected_repeater.get('public_key', '').upper() if selected_repeater.get('public_key') else ''
         selected_name = selected_repeater.get('name', '').strip()
 
+        # Check-and-append under the file lock (no awaits inside)
         already_removed = False
-        for removed_node in removed_data.get('data', []):
-            removed_prefix = removed_node.get('public_key', '').upper() if removed_node.get('public_key') else ''
-            removed_name = removed_node.get('name', '').strip()
-            if removed_prefix == selected_prefix and removed_name == selected_name:
-                already_removed = True
-                break
+        with update_json(removed_nodes_file) as removed_data:
+            for removed_node in removed_data['data']:
+                removed_prefix = removed_node.get('public_key', '').upper() if removed_node.get('public_key') else ''
+                removed_name = removed_node.get('name', '').strip()
+                if removed_prefix == selected_prefix and removed_name == selected_name:
+                    already_removed = True
+                    break
+            if not already_removed:
+                removed_data['data'].append(selected_repeater)
 
         if already_removed:
             prefix_length = await get_prefix_length_for_channel_id(ctx_or_interaction.channel_id)
@@ -575,19 +524,11 @@ async def process_repeater_removal(selected_repeater, ctx_or_interaction):
                 await ctx_or_interaction.create_initial_response(
                     hikari.ResponseType.MESSAGE_UPDATE,
                     message,
-                    components=None,
+                    components=None
                 )
             else:
                 await ctx_or_interaction.respond(message, flags=hikari.MessageFlag.EPHEMERAL)
             return
-
-        # Add node to removedNodes.json
-        removed_data['data'].append(selected_repeater)
-        removed_data['timestamp'] = datetime.now().isoformat()
-
-        # Save removedNodes.json
-        with open(removed_nodes_file, 'w') as f:
-            json.dump(removed_data, f, indent=2)
 
         prefix_length = await get_prefix_length_for_channel_id(ctx_or_interaction.channel_id)
         message = f"{CHECK} Repeater {selected_prefix[:prefix_length]}: {selected_name} has been removed"
@@ -596,7 +537,7 @@ async def process_repeater_removal(selected_repeater, ctx_or_interaction):
             await ctx_or_interaction.create_initial_response(
                 hikari.ResponseType.MESSAGE_UPDATE,
                 message,
-                components=None,
+                components=None
             )
         else:
             await ctx_or_interaction.respond(message, flags=hikari.MessageFlag.EPHEMERAL)
@@ -607,14 +548,14 @@ async def process_repeater_removal(selected_repeater, ctx_or_interaction):
             await ctx_or_interaction.create_initial_response(
                 hikari.ResponseType.MESSAGE_UPDATE,
                 error_message,
-                components=None,
+                components=None
             )
         else:
             await ctx_or_interaction.respond(error_message, flags=hikari.MessageFlag.EPHEMERAL)
 
 
 async def process_repeater_unclaim(selected_repeater, ctx_or_interaction):
-    """Process the unclaiming of a repeater and remove from repeaterOwners.json (category-specific)"""
+    """Process the unclaiming of a repeater and remove from repeaterOwners.json"""
     try:
         # Get user ID from context/interaction
         if isinstance(ctx_or_interaction, lightbulb.Context):
@@ -652,7 +593,7 @@ async def process_repeater_unclaim(selected_repeater, ctx_or_interaction):
                 await ctx_or_interaction.respond(error_message, flags=hikari.MessageFlag.EPHEMERAL)
             return
 
-        # Get category-specific owner file
+        # Get owner file
         if isinstance(ctx_or_interaction, lightbulb.Context):
             owner_file = await get_owner_file_for_context(ctx_or_interaction)
         elif isinstance(ctx_or_interaction, hikari.ComponentInteraction):
@@ -679,58 +620,16 @@ async def process_repeater_unclaim(selected_repeater, ctx_or_interaction):
                 await ctx_or_interaction.respond(error_msg, flags=hikari.MessageFlag.EPHEMERAL)
             return
 
-        # Load owner file
-        if not os.path.exists(owner_file):
-            error_msg = f"{CROSS} Repeater is not claimed"
-            if isinstance(ctx_or_interaction, hikari.ComponentInteraction):
-                await ctx_or_interaction.create_initial_response(
-                    hikari.ResponseType.MESSAGE_UPDATE,
-                    error_msg,
-                    components=None,
-                    flags=hikari.MessageFlag.EPHEMERAL
-                )
-            else:
-                await ctx_or_interaction.respond(error_msg, flags=hikari.MessageFlag.EPHEMERAL)
-            return
-
-        try:
-            with open(owner_file, 'r') as f:
-                content = f.read().strip()
-                if content:
-                    owners_data = json.loads(content)
-                else:
-                    error_msg = f"{CROSS} Repeater is not claimed"
-                    if isinstance(ctx_or_interaction, hikari.ComponentInteraction):
-                        await ctx_or_interaction.create_initial_response(
-                            hikari.ResponseType.MESSAGE_UPDATE,
-                            error_msg,
-                            components=None,
-                            flags=hikari.MessageFlag.EPHEMERAL
-                        )
-                    else:
-                        await ctx_or_interaction.respond(error_msg, flags=hikari.MessageFlag.EPHEMERAL)
-                    return
-        except json.JSONDecodeError:
-            error_msg = f"{CROSS} Error reading owner file"
-            if isinstance(ctx_or_interaction, hikari.ComponentInteraction):
-                await ctx_or_interaction.create_initial_response(
-                    hikari.ResponseType.MESSAGE_UPDATE,
-                    error_msg,
-                    components=None,
-                    flags=hikari.MessageFlag.EPHEMERAL
-                )
-            else:
-                await ctx_or_interaction.respond(error_msg, flags=hikari.MessageFlag.EPHEMERAL)
-            return
-
-        # Find and remove the owner entry
+        # Find and remove the owner entry under the file lock (no awaits inside).
+        # A corrupt file raises JsonStoreError and nothing is written.
         owner_removed = False
-        owners_list = owners_data.get('data', [])
-        for i, owner in enumerate(owners_list):
-            if owner.get('public_key', '').upper() == public_key.upper():
-                owners_list.pop(i)
-                owner_removed = True
-                break
+        with update_json(owner_file) as owners_data:
+            owners_list = owners_data['data']
+            for i, owner in enumerate(owners_list):
+                if owner.get('public_key', '').upper() == public_key.upper():
+                    owners_list.pop(i)
+                    owner_removed = True
+                    break
 
         if not owner_removed:
             error_msg = f"{CROSS} Repeater is not claimed"
@@ -744,13 +643,6 @@ async def process_repeater_unclaim(selected_repeater, ctx_or_interaction):
             else:
                 await ctx_or_interaction.respond(error_msg, flags=hikari.MessageFlag.EPHEMERAL)
             return
-
-        # Update timestamp and save
-        owners_data['timestamp'] = datetime.now().isoformat()
-        owners_data['data'] = owners_list
-
-        with open(owner_file, 'w') as f:
-            json.dump(owners_data, f, indent=2)
 
         prefix_length = await get_prefix_length_for_channel_id(ctx_or_interaction.channel_id)
         prefix = public_key[:prefix_length].upper() if public_key else '????'
@@ -784,18 +676,17 @@ async def process_repeater_unclaim(selected_repeater, ctx_or_interaction):
 
 
 async def check_reserved_repeater_and_add_owner(node, prefix, reserved_nodes_file="reservedNodes.json", owner_file="repeaterOwners.json"):
-    """Check if a new repeater matches a reserved node and add to category-specific repeaterOwners file
+    """Check if a new repeater matches a reserved node and add to repeaterOwners file
 
     Returns:
         user_id (int | None): The user_id from the reservation if a match was found and owner was added, None otherwise
     """
     try:
-        # Use the provided reserved_nodes_file (category-specific)
+        # Use the provided reserved_nodes_file
         if not os.path.exists(reserved_nodes_file):
             return None
 
-        with open(reserved_nodes_file, 'r') as f:
-            reserved_data = json.load(f)
+        reserved_data = read_json(reserved_nodes_file)
 
         # Find matching reserved node by prefix
         matching_reservation = None
@@ -816,48 +707,19 @@ async def check_reserved_repeater_and_add_owner(node, prefix, reserved_nodes_fil
         if not public_key:
             return None
 
-        # Use the provided owner_file (category-specific)
-        if os.path.exists(owner_file):
-            try:
-                with open(owner_file, 'r') as f:
-                    owners_data = json.load(f)
-            except (json.JSONDecodeError, Exception):
-                owners_data = {
-                    "timestamp": datetime.now().isoformat(),
-                    "data": []
-                }
-        else:
-            owners_data = {
-                "timestamp": datetime.now().isoformat(),
-                "data": []
-            }
+        # Check-and-add under the file lock; a corrupt file raises and nothing is written
+        with update_json(owner_file) as owners_data:
+            for owner in owners_data['data']:
+                if owner.get('public_key', '').upper() == public_key.upper():
+                    return None  # Already exists, skip
 
-        # Check if this public_key already exists
-        existing_owner = None
-        for owner in owners_data.get('data', []):
-            if owner.get('public_key', '').upper() == public_key.upper():
-                existing_owner = owner
-                break
-
-        if existing_owner:
-            # Already exists, skip
-            return None
-
-        # Add new owner entry
-        owner_entry = {
-            "public_key": public_key,
-            "name": node.get('name', 'Unknown'),
-            "username": username,
-            "display_name": display_name,
-            "user_id": user_id
-        }
-
-        owners_data['data'].append(owner_entry)
-        owners_data['timestamp'] = datetime.now().isoformat()
-
-        # Save to file
-        with open(owner_file, 'w') as f:
-            json.dump(owners_data, f, indent=2)
+            owners_data['data'].append({
+                "public_key": public_key,
+                "name": node.get('name', 'Unknown'),
+                "username": username,
+                "display_name": display_name,
+                "user_id": user_id
+            })
 
         logger.info(f"Added repeater owner: {username} (public_key: {public_key[:10]}...)")
 

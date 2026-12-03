@@ -8,12 +8,23 @@ Administrative commands for bot management:
 - remove_role_reaction: Remove an emoji-role mapping from a roles message
 """
 
-import json
 import os
 import hikari
 import lightbulb
 from bot.core import client, bot, config, logger, CHECK, CROSS, WARN
 from bot.tasks import purge_old_messages_from_channel
+from helpers.json_store import file_lock, read_json, write_json
+
+
+def _update_roles_file(roles_file, mutate):
+    """Locked read-modify-write of the reaction roles file (no awaits inside).
+
+    An unreadable file raises instead of being replaced, so existing mappings survive.
+    """
+    with file_lock(roles_file):
+        roles_data = read_json(roles_file, default=lambda: {"messages": []})
+        mutate(roles_data)
+        write_json(roles_file, roles_data)
 
 
 @client.register()
@@ -146,24 +157,12 @@ class SetupRolesCommand(lightbulb.SlashCommand, name="setup_roles",
             # Store the message ID in config or a file for tracking
             # For now, we'll use a simple approach - store in a JSON file
             roles_file = "reaction_roles.json"
-            if os.path.exists(roles_file):
-                try:
-                    with open(roles_file, 'r') as f:
-                        roles_data = json.load(f)
-                except Exception:
-                    roles_data = {"messages": []}
-            else:
-                roles_data = {"messages": []}
-
-            # Add this message to the list
-            roles_data["messages"].append({
+            new_message = {
                 "message_id": str(sent_message.id),
                 "channel_id": str(target_channel_id),
                 "guild_id": str(target_channel.guild_id) if target_channel.guild_id else None
-            })
-
-            with open(roles_file, 'w') as f:
-                json.dump(roles_data, f, indent=2)
+            }
+            _update_roles_file(roles_file, lambda d: d.setdefault("messages", []).append(new_message))
 
             await ctx.respond(
                 f"{CHECK} Roles message created in <#{target_channel_id}>!\n"
@@ -218,8 +217,7 @@ class AddRoleReactionCommand(lightbulb.SlashCommand, name="add_role_reaction",
                 await ctx.respond(f"{CROSS} No roles messages found. Use `/setup_roles` first.", flags=hikari.MessageFlag.EPHEMERAL)
                 return
 
-            with open(roles_file, 'r') as f:
-                roles_data = json.load(f)
+            roles_data = read_json(roles_file)
 
             # Find the message
             message_info = None
@@ -296,28 +294,21 @@ class AddRoleReactionCommand(lightbulb.SlashCommand, name="add_role_reaction",
                 await ctx.respond(f"{CROSS} Error adding reaction to message: {str(e)}", flags=hikari.MessageFlag.EPHEMERAL)
                 return
 
-            # Store the mapping
-            if "mappings" not in roles_data:
-                roles_data["mappings"] = []
-
-            # Check if mapping already exists
-            existing = False
-            for mapping in roles_data["mappings"]:
-                if mapping.get("message_id") == str(message_id) and mapping.get("emoji") == emoji_str:
-                    mapping["role_id"] = str(role_id)
-                    existing = True
-                    break
-
-            if not existing:
-                roles_data["mappings"].append({
+            # Store the mapping (re-read under the lock: awaits above may have let another change land)
+            def add_mapping(data):
+                mappings = data.setdefault("mappings", [])
+                for mapping in mappings:
+                    if mapping.get("message_id") == str(message_id) and mapping.get("emoji") == emoji_str:
+                        mapping["role_id"] = str(role_id)
+                        return
+                mappings.append({
                     "message_id": str(message_id),
                     "emoji": emoji_str,
                     "role_id": str(role_id),
                     "guild_id": message_info.get("guild_id")
                 })
 
-            with open(roles_file, 'w') as f:
-                json.dump(roles_data, f, indent=2)
+            _update_roles_file(roles_file, add_mapping)
 
             # Append "emoji - description" to the message
             try:
@@ -387,8 +378,7 @@ class RemoveRoleReactionCommand(lightbulb.SlashCommand, name="remove_role_reacti
                 await ctx.respond(f"{CROSS} No roles messages found. Use `/setup_roles` first.", flags=hikari.MessageFlag.EPHEMERAL)
                 return
 
-            with open(roles_file, 'r') as f:
-                roles_data = json.load(f)
+            roles_data = read_json(roles_file)
 
             # Find the message
             message_info = None
@@ -417,12 +407,14 @@ class RemoveRoleReactionCommand(lightbulb.SlashCommand, name="remove_role_reacti
 
             role_id = mapping_to_remove.get("role_id")
 
-            # Remove the mapping from the list
-            roles_data["mappings"] = [m for m in mappings if m != mapping_to_remove]
+            # Remove the mapping from the list (re-read under the lock)
+            def remove_mapping(data):
+                data["mappings"] = [
+                    m for m in data.get("mappings", [])
+                    if not (m.get("message_id") == str(message_id) and m.get("emoji") == emoji_str)
+                ]
 
-            # Save the updated data
-            with open(roles_file, 'w') as f:
-                json.dump(roles_data, f, indent=2)
+            _update_roles_file(roles_file, remove_mapping)
 
             # Remove the reaction from the message
             try:
