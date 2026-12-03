@@ -14,7 +14,7 @@ import os
 from datetime import datetime
 import hikari
 import lightbulb
-from bot.core import client, config, logger, CHECK, CROSS, EMOJIS, category_check, pending_remove_selections, pending_own_selections, pending_unclaim_selections, pending_owner_selections, pending_release_selections
+from bot.core import client, logger, CHECK, CROSS, EMOJIS, category_check, pending_remove_selections, pending_own_selections, pending_unclaim_selections, pending_owner_selections, pending_release_selections
 from bot.utils import (
     get_nodes_data_for_context,
     get_repeater_for_context,
@@ -33,7 +33,8 @@ from bot.helpers import (
     process_repeater_removal,
     process_repeater_unclaim,
     get_owner_info_for_repeater,
-    get_user_display_name_from_member
+    get_user_display_name_from_member,
+    is_bot_admin
 )
 from bot.events import display_owner_info
 from bot.command_history import command_history
@@ -174,15 +175,6 @@ class ReleaseRepeaterCommand(lightbulb.SlashCommand, name="release",
                 await ctx.respond(f"Invalid hex. {hint}", flags=hikari.MessageFlag.EPHEMERAL)
                 return
 
-            # Get bot owner ID from config
-            bot_owner_id = None
-            try:
-                owner_id_str = config.get("discord", "bot_owner_id", fallback=None)
-                if owner_id_str:
-                    bot_owner_id = int(owner_id_str)
-            except (ValueError, TypeError):
-                pass
-
             # Get current user ID
             user_id = ctx.user.id if ctx.user else None
             if not user_id:
@@ -228,8 +220,8 @@ class ReleaseRepeaterCommand(lightbulb.SlashCommand, name="release",
                             is_default=False
                         )
                     )
-                custom_id = f"release_select_{hex_input}_{ctx.interaction.id}"
-                pending_release_selections[custom_id] = (matches, reserved_nodes_file, bot_owner_id)
+                custom_id = f"release_select_{hex_input}_{ctx.interaction.id}_{ctx.user.id}"
+                pending_release_selections[custom_id] = (matches, reserved_nodes_file)
                 action_row_builder = hikari.impl.MessageActionRowBuilder()
                 select_menu_builder = action_row_builder.add_text_menu(
                     custom_id,
@@ -254,18 +246,17 @@ class ReleaseRepeaterCommand(lightbulb.SlashCommand, name="release",
             reserved_node = matches[0]
             hex_prefix = (reserved_node.get('prefix') or '').upper()
 
-            # Check if user is the bot owner
-            is_bot_owner = bot_owner_id and user_id == bot_owner_id
+            is_admin = is_bot_admin(ctx)
 
             # Check if user is the one who reserved it
             reserved_user_id = reserved_node.get('user_id')
             is_reserver = reserved_user_id and int(reserved_user_id) == user_id
 
-            # Only allow release if user is bot owner or the person who reserved it
-            if not is_bot_owner and not is_reserver:
+            # Only allow release if user is an admin or the person who reserved it
+            if not is_admin and not is_reserver:
                 reserved_display_name = reserved_node.get('display_name', reserved_node.get('username', 'Unknown'))
                 await ctx.respond(
-                    f"{CROSS} Only the person who reserved {hex_prefix} ({reserved_display_name}) or the bot owner can release it.",
+                    f"{CROSS} Only the person who reserved {hex_prefix} ({reserved_display_name}) or an admin can release it.",
                     flags=hikari.MessageFlag.EPHEMERAL
                 )
                 return
@@ -370,7 +361,7 @@ class RemoveNodeCommand(lightbulb.SlashCommand, name="remove",
                     )
 
                 # Create custom ID for this selection
-                custom_id = f"remove_select_{hex_prefix}_{ctx.interaction.id}"
+                custom_id = f"remove_select_{hex_prefix}_{ctx.interaction.id}_{ctx.user.id}"
 
                 # Store the matching repeaters for later retrieval
                 pending_remove_selections[custom_id] = matching_repeaters
@@ -490,7 +481,7 @@ class ClaimRepeaterCommand(lightbulb.SlashCommand, name="claim",
                     )
 
                 # Create custom ID for this selection
-                custom_id = f"own_select_{hex_prefix}_{ctx.interaction.id}"
+                custom_id = f"own_select_{hex_prefix}_{ctx.interaction.id}_{ctx.user.id}"
 
                 # Store the matching repeaters for later retrieval
                 pending_own_selections[custom_id] = matching_repeaters
@@ -607,7 +598,7 @@ class UnclaimRepeaterCommand(lightbulb.SlashCommand, name="unclaim",
                     )
 
                 # Create custom ID for this selection
-                custom_id = f"unclaim_select_{hex_prefix}_{ctx.interaction.id}"
+                custom_id = f"unclaim_select_{hex_prefix}_{ctx.interaction.id}_{ctx.user.id}"
 
                 # Store the matching repeaters for later retrieval
                 pending_unclaim_selections[custom_id] = matching_repeaters
@@ -731,7 +722,7 @@ class OwnerRepeaterCommand(lightbulb.SlashCommand, name="owner",
                     )
 
                 # Create custom ID for this selection
-                custom_id = f"owner_select_{hex_prefix}_{ctx.interaction.id}"
+                custom_id = f"owner_select_{hex_prefix}_{ctx.interaction.id}_{ctx.user.id}"
 
                 # Store the matching repeaters and owner file for later retrieval
                 pending_owner_selections[custom_id] = (matching_repeaters, owner_file)

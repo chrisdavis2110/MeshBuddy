@@ -8,14 +8,14 @@ and repeater processing.
 - assign_repeater_owner_role: Assign configured Discord roles to a user when they claim a repeater.
 - get_owner_info_for_repeater: Retrieve owner information for a repeater from the owner file.
 - get_user_display_name_from_member: Get the display name (nickname or username) of a user from the Discord server.
-- can_user_remove_repeater: Check if a user has permission to remove a repeater (owner or bot owner).
+- is_bot_admin: Check if the invoking user is the bot owner or has an admin role.
+- can_user_remove_repeater: Check if a user has permission to remove a repeater (owner or admin).
 - process_repeater_ownership: Handle the claiming of a repeater by adding the owner info to the owner file and assigning roles.
 - process_repeater_removal: Handle the removal of a repeater by adding it to the removed nodes file.
 - process_repeater_unclaim: Handle the unclaiming of a repeater by removing the owner info from the owner file and optionally removing roles.
 - check_reserved_repeater_and_add_owner: Check if a new repeater matches a reserved node and add to category-specific repeaterOwners file.
 """
 
-import json
 import os
 import io
 import urllib.parse
@@ -23,6 +23,7 @@ import qrcode
 import hikari
 import lightbulb
 from bot.core import bot, config, logger, CHECK, CROSS, WARN
+from helpers.device_utils import reservation_matches_node
 from helpers.json_store import read_json, update_json
 from bot.utils import (
     get_owner_file_for_context,
@@ -196,21 +197,18 @@ async def assign_repeater_owner_role(user_id: int, guild_id: int | None, categor
 # Ownership Helpers
 # ============================================================================
 
-async def get_owner_info_for_repeater(repeater, owner_file: str):
-    """Get owner information for a repeater from the owner file"""
+async def get_owner_info_for_repeater(repeater, owner_file: str, strict: bool = False):
+    """Get owner information for a repeater from the owner file.
+
+    Returns None when the repeater has no owner. With strict=True, an
+    unreadable or corrupt owner file raises instead of looking unclaimed.
+    """
     try:
         public_key = repeater.get('public_key', '')
         if not public_key:
             return None
 
-        if not os.path.exists(owner_file):
-            return None
-
-        with open(owner_file, 'r') as f:
-            content = f.read().strip()
-            if not content:
-                return None
-            owners_data = json.loads(content)
+        owners_data = read_json(owner_file)
 
         # Find owner by public_key
         for owner in owners_data.get('data', []):
@@ -219,6 +217,8 @@ async def get_owner_info_for_repeater(repeater, owner_file: str):
 
         return None
     except Exception as e:
+        if strict:
+            raise
         logger.debug(f"Error getting owner info: {e}")
         return None
 
@@ -246,9 +246,52 @@ async def get_user_display_name_from_member(ctx: lightbulb.Context, user_id: int
         return username
 
 
+def get_bot_owner_id() -> int | None:
+    """Return the configured bot owner's user ID, or None if unset or invalid."""
+    try:
+        owner_id_str = config.get("discord", "bot_owner_id", fallback=None)
+        return int(owner_id_str) if owner_id_str else None
+    except (ValueError, TypeError):
+        return None
+
+
+def get_admin_role_ids() -> set[int]:
+    """Return role IDs from `[discord] admin_role_ids` (comma-separated)."""
+    raw = config.get("discord", "admin_role_ids", fallback="") or ""
+    role_ids = set()
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            role_ids.add(int(part))
+        except ValueError:
+            logger.warning(f"Ignoring invalid admin_role_ids entry: {part!r}")
+    return role_ids
+
+
+def is_bot_admin(ctx_or_interaction) -> bool:
+    """True if the invoking user is the bot owner or has one of the admin roles."""
+    user = getattr(ctx_or_interaction, "user", None)
+    if user is None:
+        return False
+    bot_owner_id = get_bot_owner_id()
+    if bot_owner_id and user.id == bot_owner_id:
+        return True
+    admin_roles = get_admin_role_ids()
+    if not admin_roles:
+        return False
+    member = getattr(ctx_or_interaction, "member", None)
+    role_ids = getattr(member, "role_ids", None) or ()
+    return any(rid in admin_roles for rid in role_ids)
+
+
 async def can_user_remove_repeater(repeater, user_id: int, ctx_or_interaction) -> tuple[bool, str]:
     """
-    Check if a user can remove a repeater.
+    Check if a user can remove (or unclaim) a repeater.
+
+    Admins (bot owner or admin role) can act on any repeater, owners on their
+    own. Unclaimed repeaters are admin-only. Errors deny.
 
     Args:
         repeater: The repeater node to check
@@ -259,18 +302,8 @@ async def can_user_remove_repeater(repeater, user_id: int, ctx_or_interaction) -
         Tuple of (can_remove: bool, reason: str)
     """
     try:
-        # Get bot owner ID from config
-        bot_owner_id = None
-        try:
-            owner_id_str = config.get("discord", "bot_owner_id", fallback=None)
-            if owner_id_str:
-                bot_owner_id = int(owner_id_str)
-        except (ValueError, TypeError):
-            pass
-
-        # Check if user is the bot owner
-        if bot_owner_id and user_id == bot_owner_id:
-            return (True, "bot_owner")
+        if is_bot_admin(ctx_or_interaction):
+            return (True, "admin")
 
         # Get owner file to check ownership
         if isinstance(ctx_or_interaction, lightbulb.Context):
@@ -286,11 +319,10 @@ async def can_user_remove_repeater(repeater, user_id: int, ctx_or_interaction) -
             owner_file = "repeaterOwners.json"  # Fallback to default
 
         # Get owner info for this repeater
-        owner_info = await get_owner_info_for_repeater(repeater, owner_file)
+        owner_info = await get_owner_info_for_repeater(repeater, owner_file, strict=True)
 
         if not owner_info:
-            # No owner set, allow removal (unclaimed repeater)
-            return (True, "no_owner")
+            return (False, "This repeater is unclaimed; only an admin can remove it")
 
         # Check if user is the owner
         owner_user_id = owner_info.get('user_id')
@@ -299,12 +331,11 @@ async def can_user_remove_repeater(repeater, user_id: int, ctx_or_interaction) -
 
         # User is not the owner
         owner_display_name = owner_info.get('display_name') or owner_info.get('username', 'Unknown')
-        return (False, f"Only the owner ({owner_display_name}) or bot owner can remove this repeater")
+        return (False, f"Only the owner ({owner_display_name}) or an admin can do this")
 
     except Exception as e:
         logger.error(f"Error checking if user can remove repeater: {e}")
-        # On error, allow removal (fail open for safety)
-        return (True, "error_check")
+        return (False, "Couldn't verify permissions, please try again")
 
 
 async def process_repeater_ownership(selected_repeater, ctx_or_interaction):
@@ -688,10 +719,10 @@ async def check_reserved_repeater_and_add_owner(node, prefix, reserved_nodes_fil
 
         reserved_data = read_json(reserved_nodes_file)
 
-        # Find matching reserved node by prefix
+        # Same rule as node_watcher: prefix and name must both match
         matching_reservation = None
         for reserved_node in reserved_data.get('data', []):
-            if reserved_node.get('prefix', '').upper() == prefix:
+            if reservation_matches_node(reserved_node, node):
                 matching_reservation = reserved_node
                 break
 

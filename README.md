@@ -244,6 +244,7 @@ This script can be run manually or as a systemd service on Linux. Add the `--wat
 - `token`: Your Discord bot token
 - `bot_owner_id`: Your Discord user ID (for admin commands)
 - `repeater_owner_role_id`: Role ID to assign to users who claim repeaters
+- `admin_role_ids` (optional): Comma-separated role IDs whose members, like the bot owner, can remove or unclaim any repeater and release any reservation. Unclaimed repeaters can only be removed by admins.
 - `role_channel_id`: Channel ID of the channel for creating bot messages in
 - `feed_channel_id`: Channel ID of the mqtt live feed
 - `purge_days`: Number of days before purging old messages in feed channel
