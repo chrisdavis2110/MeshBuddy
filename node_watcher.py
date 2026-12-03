@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Set, Dict, Optional
 
 from helpers.config_utils import load_config
+from helpers.device_utils import reservation_matches_node
 from helpers.json_store import JsonStoreError, read_json, update_json
 
 # Initialize logging
@@ -149,16 +150,11 @@ class NodeWatcher:
                 updated_reserved_list = []
                 for reserved_node in reserved_list:
                     reserved_prefix = reserved_node.get('prefix', '').upper()
-                    reserved_name = reserved_node.get('name', '').strip()
 
                     matched_node = None
                     matched_public_key = None
                     for public_key, node in current_nodes_map.items():
-                        node_prefix = public_key.upper()[:self.prefix_length] if len(public_key) >= self.prefix_length else ''
-                        node_name = node.get('name', '').strip()
-                        if (node_prefix == reserved_prefix and
-                                reserved_name.lower() in node_name.lower() and
-                                node.get('device_role') == 2):
+                        if reservation_matches_node(reserved_node, node):
                             matched_node = node
                             matched_public_key = public_key
                             break

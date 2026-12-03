@@ -20,7 +20,8 @@ from bot.helpers import (
     process_repeater_ownership,
     process_repeater_removal,
     process_repeater_unclaim,
-    get_owner_info_for_repeater
+    get_owner_info_for_repeater,
+    is_bot_admin
 )
 from helpers.json_store import empty_doc, file_lock, update_json, write_json
 from bot.tasks import (
@@ -136,6 +137,17 @@ async def on_component_interaction(event: hikari.InteractionCreateEvent):
     interaction = event.interaction
     custom_id = interaction.custom_id
 
+    # Select menus end in the invoking user's ID; only that user may use them
+    if custom_id and "_select_" in custom_id:
+        invoker_id = custom_id.rsplit("_", 1)[-1]
+        if not interaction.user or invoker_id != str(interaction.user.id):
+            await interaction.create_initial_response(
+                hikari.ResponseType.MESSAGE_CREATE,
+                f"{CROSS} Only the person who ran this command can use this menu.",
+                flags=hikari.MessageFlag.EPHEMERAL
+            )
+            return
+
     # Check if this is a remove selection
     if custom_id and custom_id.startswith("remove_select_"):
         # Extract the custom_id to get the matching repeaters
@@ -164,7 +176,7 @@ async def on_component_interaction(event: hikari.InteractionCreateEvent):
     elif custom_id and custom_id.startswith("release_select_"):
         if custom_id in pending_release_selections:
             payload = pending_release_selections[custom_id]
-            matches, reserved_nodes_file, bot_owner_id = payload
+            matches, reserved_nodes_file = payload
             if not interaction.values or len(interaction.values) == 0:
                 await interaction.create_initial_response(
                     hikari.ResponseType.MESSAGE_UPDATE,
@@ -187,14 +199,13 @@ async def on_component_interaction(event: hikari.InteractionCreateEvent):
                     )
                     del pending_release_selections[custom_id]
                 else:
-                    is_bot_owner = bot_owner_id and user_id == bot_owner_id
                     reserved_user_id = selected_node.get("user_id")
                     is_reserver = reserved_user_id and int(reserved_user_id) == user_id
-                    if not is_bot_owner and not is_reserver:
+                    if not is_bot_admin(interaction) and not is_reserver:
                         display_name = selected_node.get("display_name") or selected_node.get("username") or "Unknown"
                         await interaction.create_initial_response(
                             hikari.ResponseType.MESSAGE_UPDATE,
-                            f"{CROSS} Only the person who reserved {hex_prefix} ({display_name}) or the bot owner can release it.",
+                            f"{CROSS} Only the person who reserved {hex_prefix} ({display_name}) or an admin can release it.",
                             components=None,
                             flags=hikari.MessageFlag.EPHEMERAL
                         )

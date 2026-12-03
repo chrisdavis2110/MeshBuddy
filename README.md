@@ -75,6 +75,7 @@ MeshBuddy is a comprehensive Discord bot that provides real-time monitoring and 
    bot_messenger_channel_id = <DISCORD_CHANNEL_ID>
    bot_owner_id = <YOUR_USER_ID>
    repeater_owner_role_id = <ROLE_ID>
+   admin_role_ids = <ROLE_ID>,<ROLE_ID>
    hash_size = <hash_size>
 
    [api]
@@ -274,6 +275,7 @@ This script can be run manually or as a systemd service on Linux. Add the `--wat
 - `bot_messenger_channel_id`: Channel where new node notifications are sent
 - `bot_owner_id`: Your Discord user ID (for admin commands)
 - `repeater_owner_role_id`: Role ID to assign to users who claim repeaters
+- `admin_role_ids` (optional): Comma-separated role IDs whose members, like the bot owner, can remove or unclaim any repeater and release any reservation. Unclaimed repeaters can only be removed by admins.
 - `hash_size`: Size of the prefix space for this category, in **bytes**. Controls how many hex characters are used for prefixes:
   - `1` → 1 byte prefixes (2 hex chars)
   - `2` → 2 byte prefixes (4 hex chars)

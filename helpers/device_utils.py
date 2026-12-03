@@ -11,6 +11,23 @@ from .data_utils import get_data_dir, load_data_from_json
 logger = logging.getLogger(__name__)
 
 
+def reservation_matches_node(reserved_node, node) -> bool:
+    """True if a reservation matches an advertised repeater.
+
+    The repeater's public key must start with the reserved prefix and its
+    name must contain the reserved name (case-insensitive).
+    """
+    reserved_prefix = (reserved_node.get('prefix') or '').strip().upper()
+    if not reserved_prefix or node.get('device_role') != 2:
+        return False
+    public_key = (node.get('public_key') or '').upper()
+    if not public_key.startswith(reserved_prefix):
+        return False
+    reserved_name = (reserved_node.get('name') or '').strip().lower()
+    node_name = (node.get('name') or '').strip().lower()
+    return reserved_name in node_name
+
+
 def is_within_window(contact, min_days=0, max_days=7):
     """Check if a contact was last seen within a specific day window (e.g., 2-8 days ago)"""
     try:

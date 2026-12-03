@@ -148,7 +148,7 @@ class QRCodeCommand(lightbulb.SlashCommand, name="qr",
                     )
 
                 # Create custom ID for this selection
-                custom_id = f"qr_select_{hex_prefix}_{ctx.interaction.id}"
+                custom_id = f"qr_select_{hex_prefix}_{ctx.interaction.id}_{ctx.user.id}"
 
                 # Store the matching repeaters for later retrieval
                 pending_qr_selections[custom_id] = repeaters
