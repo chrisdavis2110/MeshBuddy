@@ -9,7 +9,7 @@ import logging
 import configparser
 import time
 import requests
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from meshcoredecoder import MeshCoreDecoder
@@ -438,7 +438,7 @@ class MQTTSubscriber:
             data = {"raw_data": payload}
 
         # Process packet directly to node files (no logging of packet data)
-        timestamp = datetime.now().isoformat()
+        timestamp = datetime.now(timezone.utc).isoformat()  # receive time, explicit UTC
         self.process_packet_to_nodes(topic, data, timestamp, region)
 
     def on_disconnect(self, client, userdata, arg3, *args):

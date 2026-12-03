@@ -21,8 +21,9 @@ def is_within_window(contact, min_days=0, max_days=7):
         # Parse the ISO format timestamp
         last_seen = datetime.fromisoformat(last_seen_str.replace('Z', '+00:00'))
 
-        # Calculate how many days ago it was seen
-        days_ago = (datetime.now(last_seen.tzinfo) - last_seen).days
+        # Calculate how many days ago it was seen. A timestamp slightly in the future
+        # (clock differences) counts as "just now" rather than hiding the node.
+        days_ago = max(0, (datetime.now(last_seen.tzinfo) - last_seen).days)
 
         # Check if it's within the window (2-8 days ago)
         return min_days <= days_ago <= max_days
