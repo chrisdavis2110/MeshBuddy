@@ -424,22 +424,29 @@ class MQTTSubscriber:
             self.logger.error(f"Failed to connect to broker, return code {reason_code}")
 
     def on_message(self, client, userdata, msg):
-        """Callback for when a message is received"""
-        topic = msg.topic
-        payload = msg.payload.decode('utf-8')
+        """Callback for when a message is received.
 
-        # Extract region from topic
-        region = self._extract_region_from_topic(topic)
-
-        # Parse JSON if possible
+        paho re-raises callback exceptions out of loop_forever(), which would
+        end the MQTT session, so one bad packet is logged and skipped here.
+        """
+        topic = getattr(msg, "topic", "?")
         try:
-            data = json.loads(payload)
-        except json.JSONDecodeError:
-            data = {"raw_data": payload}
+            payload = msg.payload.decode('utf-8', errors='replace')
 
-        # Process packet directly to node files (no logging of packet data)
-        timestamp = datetime.now(timezone.utc).isoformat()  # receive time, explicit UTC
-        self.process_packet_to_nodes(topic, data, timestamp, region)
+            # Extract region from topic
+            region = self._extract_region_from_topic(topic)
+
+            # Parse JSON if possible
+            try:
+                data = json.loads(payload)
+            except json.JSONDecodeError:
+                data = {"raw_data": payload}
+
+            # Process packet directly to node files (no logging of packet data)
+            timestamp = datetime.now(timezone.utc).isoformat()  # receive time, explicit UTC
+            self.process_packet_to_nodes(topic, data, timestamp, region)
+        except Exception:
+            self.logger.exception(f"Skipping MQTT message on {topic} after processing error")
 
     def on_disconnect(self, client, userdata, arg3, *args):
         """Callback for when client disconnects from broker.
