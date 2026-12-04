@@ -19,7 +19,7 @@ import asyncio
 from datetime import datetime, timedelta
 import hikari
 from bot.core import bot, config, logger, CHECK, WARN, CROSS, RESERVED, purge_semaphore
-from bot.utils import normalize_node, get_removed_nodes_set, get_server_emoji, is_node_removed, get_prefix_length_for_category
+from bot.utils import normalize_node, get_removed_nodes_set, get_server_emoji, is_node_removed, get_prefix_length_for_category, get_off_reserved_nodes_file_for_category
 from bot.helpers import check_reserved_repeater_and_add_owner, assign_repeater_owner_role
 from bot.command_history import command_history
 from helpers import load_data_from_json
@@ -319,7 +319,10 @@ async def check_for_new_nodes():
                                 message += f" [View on Map]({location_link})"
 
                     # Check if this repeater matches a reserved node and add to category-specific owner file
-                    user_id = await check_reserved_repeater_and_add_owner(node, prefix, reserved_nodes_file, owner_file)
+                    user_id = await check_reserved_repeater_and_add_owner(
+                        node, prefix, reserved_nodes_file, owner_file,
+                        off_reserved_file=get_off_reserved_nodes_file_for_category(category_id),
+                    )
 
                     # If this was a reserved repeater that became active, mark reservation as released
                     if user_id:
