@@ -53,91 +53,81 @@ class CommandHistoryTracker:
         """Get today's date as YYYY-MM-DD string"""
         return datetime.now(timezone.utc).date().isoformat()
 
+    _EVENT_NAMES = ("new_node_added", "reservation_made", "reservation_released")
+
+    # Events that make each command's output change; it may run again once
+    # one of them happens after its last run.
+    _COMMAND_EVENTS = {
+        "list": _EVENT_NAMES,
+        "offline": _EVENT_NAMES,
+        "rlist": ("reservation_made", "reservation_released"),
+        "dupes": ("new_node_added",),
+    }
+
+    _BLOCKED_REASONS = {
+        "list": "No changes detected since last use. Scroll up to look at the list. Use `/list` again when a new node is added, a reservation is made/released, or tomorrow.",
+        "rlist": "No changes detected since last use. Scroll up to look at the list. Use `/rlist` again when a reservation is made/released, or tomorrow.",
+        "dupes": "No changes detected since last use. Scroll up to look at the list. Use `/dupes` again when a new node is added or tomorrow.",
+        "offline": "No changes detected since last use. Scroll up to look at the list. Use `/offline` again when a new node is added or tomorrow.",
+    }
+
     def _get_category_data(self, category_id: int) -> Dict:
-        """Get or create category data structure"""
+        """Get or create category data structure.
+
+        events maps each event name to the UTC ISO time it last happened (or None).
+        Older files stored booleans; a pending True becomes "now" so it still
+        unlocks commands once, and False becomes None.
+        """
         category_key = self._get_category_key(category_id)
-        if category_key not in self.history:
-            self.history[category_key] = {
-                "last_commands": {},
-                "last_date": None,
-                "events": {
-                    "new_node_added": False,
-                    "reservation_made": False,
-                    "reservation_released": False
-                }
-            }
-        return self.history[category_key]
+        data = self.history.setdefault(category_key, {})
+        data.setdefault("last_commands", {})
+        events = data.setdefault("events", {})
+        for name in self._EVENT_NAMES:
+            value = events.get(name)
+            if value is True:
+                events[name] = datetime.now(timezone.utc).isoformat()
+            elif not isinstance(value, str):
+                events[name] = None
+        data.pop("last_date", None)  # no longer used
+        return data
+
+    @staticmethod
+    def _parse(ts) -> Optional[datetime]:
+        try:
+            dt = datetime.fromisoformat(ts)
+        except (ValueError, TypeError):
+            return None
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
     def can_execute_command(self, command_name: str, category_id: int) -> tuple[bool, Optional[str]]:
         """
         Check if a command can be executed based on history and events.
 
+        Allowed if the command hasn't run today (UTC), or a relevant event
+        happened after its last run. Each command tracks its own last run, so
+        one command running doesn't use up another's events.
+
         Returns:
             (can_execute: bool, reason: Optional[str])
         """
+        relevant = self._COMMAND_EVENTS.get(command_name)
+        if relevant is None:
+            return True, None  # Unknown command - allow it
+
         category_data = self._get_category_data(category_id)
-        today = self._get_today_date()
+        last_run = self._parse(category_data["last_commands"].get(command_name))
+        if last_run is None:
+            return True, None  # never run, or unreadable time - allow it
 
-        # Check if it's a new day
-        last_date = category_data.get("last_date")
-        if last_date != today:
-            # New day - reset events and allow command
-            category_data["last_date"] = today
-            category_data["events"] = {
-                "new_node_added": False,
-                "reservation_made": False,
-                "reservation_released": False
-            }
-            self._save_history()
-            return True, None
+        if last_run.date() != datetime.now(timezone.utc).date():
+            return True, None  # first use today
 
-        # Check if command was used today
-        last_commands = category_data.get("last_commands", {})
-        last_command_time = last_commands.get(command_name)
-
-        if last_command_time is None:
-            # Command never used before - allow it
-            return True, None
-
-        # Check if command was used today
-        try:
-            last_command_date = datetime.fromisoformat(last_command_time).date()
-            if last_command_date != datetime.now(timezone.utc).date():
-                # Command was used on a different day - allow it (first use today)
+        for name in relevant:
+            happened = self._parse(category_data["events"].get(name))
+            if happened is not None and happened > last_run:
                 return True, None
-        except (ValueError, TypeError):
-            # Invalid date format - allow it to be safe
-            return True, None
 
-        # Command was already used today - check events based on command type
-        events = category_data.get("events", {})
-
-        if command_name == "list":
-            # /list can be used if: new node, new reservation, removed reservation
-            if events.get("new_node_added") or events.get("reservation_made") or events.get("reservation_released"):
-                return True, None
-            return False, "No changes detected since last use. Scroll up to look at the list. Use `/list` again when a new node is added, a reservation is made/released, or tomorrow."
-
-        elif command_name == "rlist":
-            # /rlist can be used if: new reservation, released reservation
-            if events.get("reservation_made") or events.get("reservation_released"):
-                return True, None
-            return False, "No changes detected since last use. Scroll up to look at the list. Use `/rlist` again when a reservation is made/released, or tomorrow."
-
-        elif command_name == "dupes":
-            # /dupes can be used if: new node (duplicates could change)
-            if events.get("new_node_added"):
-                return True, None
-            return False, "No changes detected since last use. Scroll up to look at the list. Use `/dupes` again when a new node is added or tomorrow."
-
-        elif command_name == "offline":
-            # /offline can be used if: new node, new reservation, removed reservation
-            if events.get("new_node_added") or events.get("reservation_made") or events.get("reservation_released"):
-                return True, None
-            return False, "No changes detected since last use. Scroll up to look at the list. Use `/offline` again when a new node is added or tomorrow."
-
-        # Unknown command - allow it
-        return True, None
+        return False, self._BLOCKED_REASONS[command_name]
 
     def record_command(self, command_name: str, category_id: int):
         """Record that a command was executed"""
@@ -145,33 +135,22 @@ class CommandHistoryTracker:
         category_data["last_commands"][command_name] = datetime.now(timezone.utc).isoformat()
         self._save_history()
 
+    def _mark_event(self, category_id: int, name: str):
+        category_data = self._get_category_data(category_id)
+        category_data["events"][name] = datetime.now(timezone.utc).isoformat()
+        self._save_history()
+
     def mark_new_node_added(self, category_id: int):
         """Mark that a new node was added"""
-        category_data = self._get_category_data(category_id)
-        category_data["events"]["new_node_added"] = True
-        self._save_history()
+        self._mark_event(category_id, "new_node_added")
 
     def mark_reservation_made(self, category_id: int):
         """Mark that a reservation was made"""
-        category_data = self._get_category_data(category_id)
-        category_data["events"]["reservation_made"] = True
-        self._save_history()
+        self._mark_event(category_id, "reservation_made")
 
     def mark_reservation_released(self, category_id: int):
         """Mark that a reservation was released"""
-        category_data = self._get_category_data(category_id)
-        category_data["events"]["reservation_released"] = True
-        self._save_history()
-
-    def reset_events(self, category_id: int):
-        """Reset all events for a category (called after command execution)"""
-        category_data = self._get_category_data(category_id)
-        category_data["events"] = {
-            "new_node_added": False,
-            "reservation_made": False,
-            "reservation_released": False
-        }
-        self._save_history()
+        self._mark_event(category_id, "reservation_released")
 
 
 # Global instance

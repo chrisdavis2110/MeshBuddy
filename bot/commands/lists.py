@@ -156,7 +156,6 @@ class ListRepeatersCommand(lightbulb.SlashCommand, name="list",
             category_id = await get_category_id_from_context(ctx)
             if category_id:
                 command_history.record_command("list", category_id)
-                command_history.reset_events(category_id)
         except Exception as e:
             logger.error(f"Error in list command: {e}")
             try:
@@ -233,7 +232,6 @@ class OfflineRepeatersCommand(lightbulb.SlashCommand, name="offline",
             category_id = await get_category_id_from_context(ctx)
             if category_id:
                 command_history.record_command("offline", category_id)
-                command_history.reset_events(category_id)
         except Exception as e:
             logger.error(f"Error in offline command: {e}")
             try:
@@ -349,7 +347,6 @@ class DuplicateKeysCommand(lightbulb.SlashCommand, name="dupes",
             category_id = await get_category_id_from_context(ctx)
             if category_id:
                 command_history.record_command("dupes", category_id)
-                command_history.reset_events(category_id)
         except Exception as e:
             logger.error(f"Error in dupes command: {e}")
             try:
@@ -485,7 +482,6 @@ class ListReservedCommand(lightbulb.SlashCommand, name="rlist",
             category_id = await get_category_id_from_context(ctx)
             if category_id:
                 command_history.record_command("rlist", category_id)
-                command_history.reset_events(category_id)
         except Exception as e:
             logger.error(f"Error in rlist command: {e}")
             try:
