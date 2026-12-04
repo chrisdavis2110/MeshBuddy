@@ -18,7 +18,7 @@ import os
 import asyncio
 from datetime import datetime, timedelta
 import hikari
-from bot.core import bot, config, logger, CHECK, WARN, CROSS, RESERVED, known_node_keys, purge_semaphore
+from bot.core import bot, config, logger, CHECK, WARN, CROSS, RESERVED, purge_semaphore
 from bot.utils import normalize_node, get_removed_nodes_set, get_server_emoji, is_node_removed, get_prefix_length_for_category
 from bot.helpers import check_reserved_repeater_and_add_owner, assign_repeater_owner_role
 from bot.command_history import command_history
@@ -155,10 +155,14 @@ async def periodic_channel_update():
 # Node Watcher Tasks
 # ============================================================================
 
+# Public keys seen per category on the last successful read of its nodes file.
+# A category whose file can't be read keeps its previous set, so a bad read
+# doesn't make every node in it look new on the next pass.
+_known_keys_by_category: dict[int, set[str]] = {}
+
+
 async def check_for_new_nodes():
     """Check all category-specific nodes files for new nodes and send Discord notifications to appropriate channels"""
-    global known_node_keys
-
     try:
         # Get all category sections from config
         all_sections = config.sections()
@@ -176,9 +180,9 @@ async def check_for_new_nodes():
                 # Not a numeric section, skip it
                 continue
 
-        # Track all current nodes across all categories
-        all_current_node_keys = set()
-        all_current_nodes_map = {}  # Map public_key to (node_data, category_id, messenger_channel_id)
+        # Nodes per category read successfully this pass:
+        # category_id -> {public_key: (node_data, category_id, messenger_channel_id, reserved_nodes_file, owner_file)}
+        current_by_category: dict[int, dict] = {}
 
         # Check each category's nodes file
         for category_id, section in category_sections:
@@ -186,7 +190,7 @@ async def check_for_new_nodes():
                 nodes_file = config.get(section, "nodes_file", fallback="nodes.json")
                 messenger_channel_id = config.get(section, "messenger_channel_id", fallback=None)
                 reserved_nodes_file = config.get(section, "reserved_nodes_file", fallback="reservedNodes.json")
-                owner_file = config.get(section, "owner_file", fallback="repeaterOwners.json")
+                owner_file = config.get(section, "owners_file", fallback="repeaterOwners.json")
 
                 if not messenger_channel_id:
                     continue
@@ -243,36 +247,46 @@ async def check_for_new_nodes():
                 if nodes_data is None:
                     continue
 
-                # Extract all current node keys and create a map with category info
+                # Map each current node key to the node with its category info
+                category_nodes = {}
                 for node in nodes_data.get('data', []):
                     public_key = node.get('public_key')
                     if public_key:
-                        all_current_node_keys.add(public_key)
-                        # Store node with its category and channel info
-                        all_current_nodes_map[public_key] = (node, category_id, messenger_channel_id, reserved_nodes_file, owner_file)
+                        category_nodes[public_key] = (node, category_id, messenger_channel_id, reserved_nodes_file, owner_file)
+                current_by_category[category_id] = category_nodes
 
             except Exception as e:
                 logger.error(f"Error processing category {category_id}: {e}")
                 continue
 
-        # If this is the first check, initialize known_node_keys (after processing all categories)
-        if not known_node_keys:
-            known_node_keys = all_current_node_keys.copy()
-            logger.info(f"Initialized node watcher with {len(known_node_keys)} existing nodes across all categories")
-            return
+        # A key already known in any category isn't new (matches the old global set)
+        previously_known = set().union(*_known_keys_by_category.values())
 
-        # Find new nodes (across all categories)
-        new_node_keys = all_current_node_keys - known_node_keys
+        new_nodes = []
+        for category_id, category_nodes in current_by_category.items():
+            if category_id not in _known_keys_by_category:
+                # First successful read of this category: take its nodes as the baseline
+                logger.info(f"Initialized node watcher with {len(category_nodes)} existing nodes for category {category_id}")
+                continue
+            new_nodes.extend(
+                entry for key, entry in category_nodes.items() if key not in previously_known
+            )
 
-        if new_node_keys:
-            logger.info(f"Found {len(new_node_keys)} new node(s)")
+        # Record this pass before sending, so a failed send doesn't re-alert;
+        # categories that failed to load keep their previous keys.
+        for category_id, category_nodes in current_by_category.items():
+            _known_keys_by_category[category_id] = set(category_nodes)
+
+        if new_nodes:
+            logger.info(f"Found {len(new_nodes)} new node(s)")
 
             # Send notification for each new node to its category's messenger channel
-            for public_key in new_node_keys:
-                if public_key not in all_current_nodes_map:
-                    continue
-
-                node, category_id, messenger_channel_id, reserved_nodes_file, owner_file = all_current_nodes_map[public_key]
+            alerted = set()
+            for node, category_id, messenger_channel_id, reserved_nodes_file, owner_file in new_nodes:
+                public_key = node.get('public_key')
+                if public_key in alerted:
+                    continue  # same node new in two categories this pass: alert once, as before
+                alerted.add(public_key)
 
                 # Format node information
                 node_name = node.get('name', 'Unknown')
@@ -335,9 +349,6 @@ async def check_for_new_nodes():
 
                 # elif node.get('device_role') == 1:
                 #     message = f"## {emoji_new}  **NEW COMPANION ALERT**\nSay hi to **{node_name}** on West Coast Mesh {emoji_wcmesh} 927.875"
-
-        # Update known_node_keys (with all nodes from all categories)
-        known_node_keys = all_current_node_keys.copy()
 
     except Exception as e:
         logger.error(f"Error checking for new nodes: {e}")

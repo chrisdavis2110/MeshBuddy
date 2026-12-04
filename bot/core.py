@@ -66,7 +66,6 @@ pending_own_selections = {}
 pending_unclaim_selections = {}
 pending_owner_selections = {}
 pending_release_selections = {}
-known_node_keys = set()
 
 # Semaphore for purge operations
 purge_semaphore = asyncio.Semaphore(1)
