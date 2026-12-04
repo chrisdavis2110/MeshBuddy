@@ -687,26 +687,35 @@ async def process_repeater_unclaim(selected_repeater, ctx_or_interaction):
             await ctx_or_interaction.respond(error_message, flags=hikari.MessageFlag.EPHEMERAL)
 
 
-async def check_reserved_repeater_and_add_owner(node, prefix, reserved_nodes_file="reservedNodes.json", owner_file="repeaterOwners.json"):
-    """Check if a new repeater matches a reserved node and add to repeaterOwners file
+def _find_matching_reservation(reserved_file, node):
+    """First reservation in reserved_file matching node, or None (missing file counts as none)."""
+    if not reserved_file or not os.path.exists(reserved_file):
+        return None
+    for reserved_node in read_json(reserved_file).get('data', []):
+        if reservation_matches_node(reserved_node, node):
+            return reserved_node
+    return None
+
+
+async def check_reserved_repeater_and_add_owner(node, prefix, reserved_nodes_file="reservedNodes.json", owner_file="repeaterOwners.json", off_reserved_file=None):
+    """Check if a new repeater matches a reservation and make sure the reserver is recorded as owner.
+
+    node_watcher also fulfils reservations (it adds the owner and moves the
+    reservation to offReserved), and it may get there first. So the
+    reservation is also looked up in off_reserved_file, and an owner entry
+    that already exists for the same user still counts as a match.
 
     Returns:
-        user_id (int | None): The user_id from the reservation if a match was found and owner was added, None otherwise
+        user_id (int | None): the reserver's user_id when this repeater fulfils
+        their reservation and they are its recorded owner (so the caller can
+        assign roles), None otherwise
     """
     try:
-        # Use the provided reserved_nodes_file
-        if not os.path.exists(reserved_nodes_file):
-            return None
-
-        reserved_data = read_json(reserved_nodes_file)
-
         # Same rule as node_watcher: prefix and name must both match
-        matching_reservation = None
-        for reserved_node in reserved_data.get('data', []):
-            if reservation_matches_node(reserved_node, node):
-                matching_reservation = reserved_node
-                break
-
+        matching_reservation = (
+            _find_matching_reservation(reserved_nodes_file, node)
+            or _find_matching_reservation(off_reserved_file, node)
+        )
         if not matching_reservation:
             return None
 
@@ -723,7 +732,10 @@ async def check_reserved_repeater_and_add_owner(node, prefix, reserved_nodes_fil
         with update_json(owner_file) as owners_data:
             for owner in owners_data['data']:
                 if owner.get('public_key', '').upper() == public_key.upper():
-                    return None  # Already exists, skip
+                    # Already recorded (e.g. by node_watcher): only the reserver gets the role
+                    if user_id is not None and str(owner.get('user_id')) == str(user_id):
+                        return user_id
+                    return None
 
             owners_data['data'].append({
                 "public_key": public_key,

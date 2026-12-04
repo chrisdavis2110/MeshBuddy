@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 import hikari
 
 from bot.core import bot, config, logger, CHECK, WARN, CROSS, RESERVED, known_node_keys
-from bot.utils import normalize_node, get_removed_nodes_set, get_server_emoji, is_node_removed, get_prefix_length_for_channel_id
+from bot.utils import normalize_node, get_removed_nodes_set, get_server_emoji, is_node_removed, get_prefix_length_for_channel_id, get_off_reserved_nodes_file_for_channel
 from bot.helpers import check_reserved_repeater_and_add_owner, assign_repeater_owner_role
 from helpers import load_data_from_json
 from node_watcher import run_all_checks_once
@@ -295,7 +295,10 @@ async def check_for_new_nodes():
                                 message += f" [View on Map]({location_link})"
 
                     # Check if this repeater matches a reserved node and add to owner file
-                    user_id = await check_reserved_repeater_and_add_owner(node, prefix, reserved_nodes_file, owner_file)
+                    user_id = await check_reserved_repeater_and_add_owner(
+                        node, prefix, reserved_nodes_file, owner_file,
+                        off_reserved_file=get_off_reserved_nodes_file_for_channel(int(messenger_channel_id)),
+                    )
 
                     # If this was a reserved repeater that became active, assign roles
                     if user_id:
