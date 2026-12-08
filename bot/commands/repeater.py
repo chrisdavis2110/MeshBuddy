@@ -309,16 +309,12 @@ class RepeaterStatsCommand(lightbulb.SlashCommand, name="stats",
                     location = repeater.get('location', {'latitude': 0, 'longitude': 0}) or {'latitude': 0, 'longitude': 0}
                     lat = location.get('latitude', 0)
                     lon = location.get('longitude', 0)
-                    battery = repeater.get('battery_voltage', 0)
                     hash_mode = repeater.get('hash_mode')
 
                     message = f"Repeater {display_prefix}:\nName: {name}\nKey: {public_key}\n{_advert_time_lines(repeater)}Location: {lat}, {lon}\n"
 
                     if hash_mode is not None:
                         message += f"Hash size: {hash_mode}-byte \n"
-
-                    if battery != 0:
-                        message += f"Battery Voltage: {battery} V\n"
                 else:
                     # Multiple repeaters - show summary
                     message = f"Found {len(repeaters)} repeater(s) with prefix {hex_prefix}:\n\n"
@@ -331,16 +327,12 @@ class RepeaterStatsCommand(lightbulb.SlashCommand, name="stats",
                         location = repeater.get('location', {'latitude': 0, 'longitude': 0}) or {'latitude': 0, 'longitude': 0}
                         lat = location.get('latitude', 0)
                         lon = location.get('longitude', 0)
-                        battery = repeater.get('battery_voltage', 0)
                         hash_mode = repeater.get('hash_mode')
 
                         message += f"**#{i}:** {name}\nKey: {public_key}\n{_advert_time_lines(repeater)}Location: {lat}, {lon}\n"
 
                         if hash_mode is not None:
                             message += f"Hash size: {hash_mode}-byte\n"
-
-                        if battery != 0:
-                            message += f"Battery Voltage: {battery} V\n"
                         message += "\n"
             else:
                 # No active repeater found - check if it's reserved

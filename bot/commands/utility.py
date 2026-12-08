@@ -158,8 +158,6 @@ async def _format_payload_details(payload, message_parts):
                 loc = advert.app_data['location']
                 message_parts.append(f"**Location:** {loc['latitude']}, {loc['longitude']}")
 
-            if advert.app_data.get('battery_voltage') is not None:
-                message_parts.append(f"**Battery Voltage:** {advert.app_data['battery_voltage']} V")
 
         if hasattr(advert, 'timestamp') and advert.timestamp:
             message_parts.append(f"**Timestamp:** {datetime.fromtimestamp(advert.timestamp).isoformat()}")
@@ -187,8 +185,6 @@ async def _format_payload_details(payload, message_parts):
             if advert.app_data.get('location'):
                 loc = advert.app_data['location']
                 message_parts.append(f"  **Location:** {loc['latitude']}, {loc['longitude']}")
-            if advert.app_data.get('battery_voltage') is not None:
-                message_parts.append(f"  **Battery Voltage:** {advert.app_data['battery_voltage']} V")
 
     elif payload_type == PayloadType.GroupText:
         group_text = payload
@@ -901,12 +897,12 @@ class HelpCommand(lightbulb.SlashCommand, name="help",
 `/release <prefix>` - Release a hex prefix from the reserve list
 `/remove <hex>` - Remove a repeater from the repeater list
 `/claim <hex>` - Claim ownership of a repeater
-`/unclaim <hex>` - Unclaim ownership of a repeater (owner or bot owner only)
+`/unclaim <hex>` - Unclaim ownership of a repeater (owner or admin only)
 `/keygen <prefix>` - Generate a MeshCore keypair with a specific prefix
 `/phash <size>` - Get list of repeaters by hash size (1–3 bytes), or list repeater counts for a given size
 `/help` - Show this help message
 
--# Version: 1.6.1
+-# Version: 1.7.0
 """
 
             await ctx.respond(help_message)
