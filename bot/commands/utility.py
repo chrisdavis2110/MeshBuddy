@@ -305,11 +305,11 @@ class HelpCommand(lightbulb.SlashCommand, name="help",
 `/release <prefix>` - Release a hex prefix from the reserve list
 `/remove <hex>` - Remove a repeater from the repeater list
 `/claim <hex>` - Claim ownership of a repeater
-`/unclaim <hex>` - Unclaim ownership of a repeater (owner or bot owner only)
+`/unclaim <hex>` - Unclaim ownership of a repeater (owner or admin only)
 `/keygen <prefix>` - Generate a MeshCore keypair with a specific prefix
 `/help` - Show this help message
 
--# Version: 1.6.3
+-# Version: 1.7.0
 """
 
             await ctx.respond(help_message)

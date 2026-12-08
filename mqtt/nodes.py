@@ -118,7 +118,6 @@ class NodeDataProcessor:
                     'name': api_node.get('name', ''),
                     'device_role': api_node.get('device_role', api_node.get('role', 1)),
                     'location': api_node.get('location', {'latitude': 0, 'longitude': 0}),
-                    'battery_voltage': api_node.get('battery_voltage', 0),
                     'hash_mode': api_node.get('hash_mode', 0)
                 }
 
@@ -287,13 +286,6 @@ class NodeDataProcessor:
             else:
                 first_seen_iso = last_seen_iso
 
-            # # Extract battery voltage (check both decoded object and app_data)
-            # battery_voltage = None
-            # if hasattr(decoded, 'battery_voltage'):
-            #     battery_voltage = decoded.battery_voltage
-            # elif app_data and isinstance(app_data, dict):
-            #     battery_voltage = app_data.get('battery_voltage')
-
             node_data = {
                 'public_key': public_key,
                 'first_seen': first_seen_iso,
@@ -304,13 +296,8 @@ class NodeDataProcessor:
                 'device_role': self._get_device_role(app_data.get('device_role') if app_data else None),
                 'name': app_data.get('name', '') if app_data else '',
                 'location': app_data.get('location', {'latitude': 0, 'longitude': 0}) if app_data else {'latitude': 0, 'longitude': 0},
-                'battery_voltage': app_data.get('battery_voltage', 0) if app_data else 0,
                 'hash_mode': hash_mode
             }
-
-            # # Add battery_voltage if available
-            # if battery_voltage is not None:
-            #     node_data['battery_voltage'] = battery_voltage
 
             # Merge with API data if available
             if public_key in self.api_nodes:
