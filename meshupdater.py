@@ -302,6 +302,13 @@ def _update_nodes_data(nodes_lock, summary_file="update_summary.txt", data_dir=N
             logger.error(f"Error saving comparison results: {str(e)}")
             return False
 
+        # API nodes carry no repeater clock. Give them an explicit device_time so
+        # MeshMQTT and mqtt.nodes don't take them for the old local-time format
+        # (no device_time key) and shift their times on the next load.
+        for node in new_data:
+            if isinstance(node, dict):
+                node.setdefault("device_time", None)
+
         # Step 5: Merge new nodes with existing nodes by public_key
         print(f"5. Merging {len(new_data)} new nodes with {len(existing_nodes)} existing nodes...")
         merged_nodes = merge_nodes_by_key(existing_nodes, new_data)
