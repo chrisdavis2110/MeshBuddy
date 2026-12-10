@@ -15,11 +15,6 @@ from meshcoredecoder.types.enums import PayloadType, DeviceRole
 
 from helpers.json_store import JsonStoreError, empty_doc, file_lock, quarantine_corrupt, read_json, write_json
 
-# How far in the future a stored timestamp may be before it is treated as a repeater clock
-# reading rather than a receive time (tolerates small clock differences between machines).
-FUTURE_TOLERANCE_SECS = 300
-
-
 def utc_iso(ts) -> str:
     """Epoch seconds -> ISO 8601 UTC string with a 'Z' suffix (e.g. 2026-12-01T22:20:02Z)."""
     return datetime.fromtimestamp(int(ts), timezone.utc).isoformat().replace('+00:00', 'Z')
@@ -115,6 +110,7 @@ class NodeDataProcessor:
                 # API nodes may have different field names, so we need to map them
                 node_data = {
                     'public_key': public_key,
+                    'device_time': api_node.get('device_time'),
                     'name': api_node.get('name', ''),
                     'device_role': api_node.get('device_role', api_node.get('role', 1)),
                     'location': api_node.get('location', {'latitude': 0, 'longitude': 0}),
@@ -253,22 +249,27 @@ class NodeDataProcessor:
 
             # last_seen / timestamp = when *we* received the advert (our clock).
             # The repeater's own clock (decoded.timestamp) can be far off -- e.g. running
-            # ahead due to crystal drift -- so it is kept separately as device_timestamp
+            # ahead due to crystal drift -- so it is kept separately as device_time
             # and never decides whether the node counts as recently heard.
             if isinstance(log_timestamp, (int, float)) and log_timestamp > 0:
                 received_ts = int(log_timestamp)
             else:
                 received_ts = parse_iso_ts(log_timestamp) or int(time.time())
             device_ts = decoded.timestamp if isinstance(decoded.timestamp, (int, float)) and decoded.timestamp > 0 else None
+            device_time = utc_iso(device_ts) if device_ts is not None else None
 
             existing = self.nodes.get(public_key)
             if existing:
                 # Same advert heard again (another path/observer): keep the first hearing
-                if device_ts is not None and existing.get('device_timestamp') == device_ts:
+                if device_time is not None and existing.get('device_time') == device_time:
                     self.stats['skipped_older_timestamp'] += 1
                     return
-                # Older than what we have (e.g. replaying a log file out of order)
-                if received_ts <= existing.get('timestamp', 0):
+                # Older than what we have (e.g. replaying a log file out of order). A
+                # same-second sighting may still fill in a missing device_time, as in MeshMQTT.
+                existing_ts = existing.get('timestamp', 0) or 0
+                fills_device_time = (received_ts == existing_ts and device_time is not None
+                                     and not existing.get('device_time'))
+                if received_ts < existing_ts or (received_ts == existing_ts and not fills_device_time):
                     self.stats['skipped_older_timestamp'] += 1
                     return
 
@@ -286,13 +287,13 @@ class NodeDataProcessor:
             else:
                 first_seen_iso = last_seen_iso
 
+            # Same fields and order as MeshMQTT's meshnodes.py, so either can write nodes_*.json
             node_data = {
                 'public_key': public_key,
                 'first_seen': first_seen_iso,
                 'last_seen': last_seen_iso,
+                'device_time': device_time,
                 'timestamp': received_ts,
-                'device_timestamp': device_ts,
-                'device_time': utc_iso(device_ts) if device_ts is not None else None,
                 'device_role': self._get_device_role(app_data.get('device_role') if app_data else None),
                 'name': app_data.get('name', '') if app_data else '',
                 'location': app_data.get('location', {'latitude': 0, 'longitude': 0}) if app_data else {'latitude': 0, 'longitude': 0},
@@ -346,36 +347,81 @@ class NodeDataProcessor:
                 with file_lock(str(existing_path)):
                     quarantine_corrupt(str(existing_path))
                 return
+            now_ts = int(time.time())
+            migrated = set()
             if isinstance(data, dict) and 'data' in data and isinstance(data['data'], list):
                 for node in data['data']:
                     pk = node.get('public_key')
                     if not pk:
                         continue
+                    if self._upgrade_node(node, now_ts):
+                        migrated.add(pk)
                     # Ensure required fields exist
                     if 'timestamp' not in node and 'last_seen' in node:
                         ts = parse_iso_ts(node['last_seen'])
                         if ts is None:
                             continue
                         node['timestamp'] = ts
-                    self._repair_future_timestamps(node, now=int(time.time()))
                     self.nodes[pk] = node
+            if migrated:
+                # Not marked dirty: save_nodes_json upgrades old-format entries it reads
+                # from disk, and marking them would revive nodes other writers delete.
+                print(f"Upgraded {len(migrated)} node(s) in {existing_path} to the new time fields")
         except Exception as e:
             print(f"Could not load existing nodes: {e}")
 
+    @classmethod
+    def _upgrade_node(cls, node, now_ts: int) -> bool:
+        """Bring a stored node up to the current format. True if it changed."""
+        if 'device_time' not in node:
+            cls._migrate_legacy_node(node, now_ts)
+            return True
+        if 'device_timestamp' in node:
+            # Older MeshBuddy builds also kept the clock as epoch seconds
+            node.pop('device_timestamp')
+            return True
+        return False
+
     @staticmethod
-    def _repair_future_timestamps(node, now: int) -> None:
-        """Entries saved before last_seen used receive time could carry the repeater's
-        (fast) clock. Move that value to device_timestamp and cap last_seen at now, so the
-        node is visible and ages out normally; its next advert sets the real receive time."""
+    def _legacy_local_z_to_utc(value):
+        """Old files wrote local time with a 'Z' suffix. Re-express it as real UTC."""
+        if not isinstance(value, str) or not value.strip():
+            return value
+        try:
+            naive = datetime.fromisoformat(value.strip().removesuffix('Z'))
+            if naive.tzinfo is not None:
+                return value
+            return utc_iso(naive.timestamp())
+        except (ValueError, OverflowError, OSError):
+            return value
+
+    @classmethod
+    def _migrate_legacy_node(cls, node, now_ts: int) -> None:
+        """Upgrade a node written before device_time existed (same rules as MeshMQTT):
+        - last_seen/first_seen were local time labelled 'Z' -> convert to true UTC.
+        - timestamp was max(received, node clock), so a fast clock could date it in the
+          future and it would never update. Clamp future values to now; the next advert
+          sets the real receive time. The node's clock is unknown, so device_time is None.
+        """
+        for key in ('last_seen', 'first_seen'):
+            if key in node:
+                node[key] = cls._legacy_local_z_to_utc(node[key])
         ts = node.get('timestamp')
-        if isinstance(ts, (int, float)) and ts > now + FUTURE_TOLERANCE_SECS:
-            node.setdefault('device_timestamp', int(ts))
-            node.setdefault('device_time', utc_iso(ts))
-            node['timestamp'] = now
-            node['last_seen'] = utc_iso(now)
-        first_ts = parse_iso_ts(node.get('first_seen'))
-        if first_ts is not None and first_ts > now + FUTURE_TOLERANCE_SECS:
-            node['first_seen'] = utc_iso(min(now, node.get('timestamp', now)))
+        if isinstance(ts, (int, float)) and ts > now_ts:
+            node['timestamp'] = now_ts
+            node['last_seen'] = utc_iso(now_ts)
+            first_ts = parse_iso_ts(node.get('first_seen'))
+            if first_ts is None or first_ts > now_ts:
+                node['first_seen'] = node['last_seen']
+        # Put device_time right after last_seen, as MeshMQTT does
+        rebuilt = {}
+        for k, v in node.items():
+            rebuilt[k] = v
+            if k == 'last_seen':
+                rebuilt['device_time'] = None
+        rebuilt.setdefault('device_time', None)
+        node.clear()
+        node.update(rebuilt)
 
     @staticmethod
     def _merge_node(ours, theirs):
@@ -413,6 +459,11 @@ class NodeDataProcessor:
             if isinstance(on_disk, dict) and isinstance(on_disk.get('data'), list):
                 merged = {n['public_key']: n for n in on_disk['data']
                           if isinstance(n, dict) and n.get('public_key')}
+                # Entries in the old format (from an older writer) are upgraded before
+                # comparing, so a future-dated legacy timestamp can't win the merge
+                now_ts = int(time.time())
+                for n in merged.values():
+                    self._upgrade_node(n, now_ts)
                 for pk in self._dirty:
                     node = self.nodes.get(pk)
                     if node and node.get('public_key'):

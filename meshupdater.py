@@ -304,6 +304,13 @@ def update_nodes_data(summary_file="update_summary.txt", data_dir=None, initial=
                     continue
                 existing_nodes = old_data.get("data", []) if old_data else []
 
+                # API nodes carry no repeater clock. Give them an explicit device_time so
+                # MeshMQTT and mqtt.nodes don't take them for the old local-time format
+                # (no device_time key) and shift their times on the next load.
+                for node in new_data:
+                    if isinstance(node, dict):
+                        node.setdefault("device_time", None)
+
                 # Step 3: Merge or replace nodes based on mode
                 if initial:
                     # Initial mode: replace all nodes with new data

@@ -79,9 +79,22 @@ def _advert_time_lines(contact: dict) -> str:
             pass
     lines = [f"Last Advert: {_format_dt(received) if received else 'Unknown'}"]
 
-    device_ts = contact.get("device_timestamp")
-    if isinstance(device_ts, (int, float)) and device_ts > 0:
-        device_dt = datetime.fromtimestamp(device_ts, timezone.utc)
+    # device_time: the repeater's clock as a UTC ISO string (MeshMQTT / mqtt.nodes format);
+    # device_timestamp (epoch seconds) is what older MeshBuddy builds wrote.
+    device_dt = None
+    device_time = contact.get("device_time")
+    if device_time:
+        try:
+            device_dt = datetime.fromisoformat(str(device_time).replace("Z", "+00:00"))
+            if device_dt.tzinfo is None:
+                device_dt = device_dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            device_dt = None
+    if device_dt is None:
+        device_ts = contact.get("device_timestamp")
+        if isinstance(device_ts, (int, float)) and device_ts > 0:
+            device_dt = datetime.fromtimestamp(device_ts, timezone.utc)
+    if device_dt is not None:
         line = f"Repeater Clock: {_format_dt(device_dt)}"
         if received:
             if received.tzinfo is None:
