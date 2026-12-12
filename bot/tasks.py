@@ -160,6 +160,17 @@ async def periodic_channel_update():
 # doesn't make every node in it look new on the next pass.
 _known_keys_by_category: dict[int, set[str]] = {}
 
+# Guild each messenger channel belongs to (a channel never changes guild)
+_guild_id_by_channel: dict[int, int] = {}
+
+
+async def _get_channel_guild_id(channel_id: int) -> int:
+    """Get the guild a channel belongs to, with caching. Raises if the channel can't be fetched."""
+    if channel_id not in _guild_id_by_channel:
+        channel = await bot.rest.fetch_channel(channel_id)
+        _guild_id_by_channel[channel_id] = channel.guild_id
+    return _guild_id_by_channel[channel_id]
+
 
 async def check_for_new_nodes():
     """Check all category-specific nodes files for new nodes and send Discord notifications to appropriate channels"""
@@ -183,6 +194,7 @@ async def check_for_new_nodes():
         # Nodes per category read successfully this pass:
         # category_id -> {public_key: (node_data, category_id, messenger_channel_id, reserved_nodes_file, owner_file)}
         current_by_category: dict[int, dict] = {}
+        guild_by_category: dict[int, int] = {}
 
         # Check each category's nodes file
         for category_id, section in category_sections:
@@ -194,6 +206,10 @@ async def check_for_new_nodes():
 
                 if not messenger_channel_id:
                     continue
+
+                # If this fails the category is skipped and keeps its previous keys,
+                # so its new nodes are still alerted once the lookup works again
+                guild_by_category[category_id] = await _get_channel_guild_id(int(messenger_channel_id))
 
                 if not os.path.exists(nodes_file):
                     logger.debug(f"{nodes_file} not found for category {category_id} - skipping")
@@ -259,8 +275,11 @@ async def check_for_new_nodes():
                 logger.error(f"Error processing category {category_id}: {e}")
                 continue
 
-        # A key already known in any category isn't new (matches the old global set)
-        previously_known = set().union(*_known_keys_by_category.values())
+        # A key already known in any category of the same guild isn't new. Guilds are
+        # independent, so categories in different guilds can share a nodes file.
+        known_by_guild: dict[int, set[str]] = {}
+        for category_id, guild_id in guild_by_category.items():
+            known_by_guild.setdefault(guild_id, set()).update(_known_keys_by_category.get(category_id, ()))
 
         new_nodes = []
         for category_id, category_nodes in current_by_category.items():
@@ -268,6 +287,7 @@ async def check_for_new_nodes():
                 # First successful read of this category: take its nodes as the baseline
                 logger.info(f"Initialized node watcher with {len(category_nodes)} existing nodes for category {category_id}")
                 continue
+            previously_known = known_by_guild[guild_by_category[category_id]]
             new_nodes.extend(
                 entry for key, entry in category_nodes.items() if key not in previously_known
             )
@@ -284,9 +304,10 @@ async def check_for_new_nodes():
             alerted = set()
             for node, category_id, messenger_channel_id, reserved_nodes_file, owner_file in new_nodes:
                 public_key = node.get('public_key')
-                if public_key in alerted:
-                    continue  # same node new in two categories this pass: alert once, as before
-                alerted.add(public_key)
+                guild_id = guild_by_category[category_id]
+                if (guild_id, public_key) in alerted:
+                    continue  # same node new in two categories of one guild this pass: alert once
+                alerted.add((guild_id, public_key))
 
                 # Format node information
                 node_name = node.get('name', 'Unknown')
@@ -332,12 +353,7 @@ async def check_for_new_nodes():
                     # If this was a reserved repeater that became active, assign roles
                     if user_id:
                         try:
-                            # Get guild_id from the channel
-                            channel = await bot.rest.fetch_channel(int(messenger_channel_id))
-                            guild_id = channel.guild_id if channel.guild_id else None
-
-                            if guild_id:
-                                await assign_repeater_owner_role(user_id, guild_id, category_id)
+                            await assign_repeater_owner_role(user_id, guild_id, category_id)
                         except Exception as e:
                             logger.error(f"Error assigning roles for reserved repeater: {e}")
 
