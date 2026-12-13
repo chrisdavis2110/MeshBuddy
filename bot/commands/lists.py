@@ -29,6 +29,8 @@ from bot.utils import (
     get_prefix_length_for_context,
     normalize_node,
     is_node_removed,
+    filter_to_category_area,
+    area_note,
     extract_prefix_for_sort
 )
 from bot.tasks import send_long_message
@@ -145,7 +147,7 @@ class ListRepeatersCommand(lightbulb.SlashCommand, name="list",
 
             if lines:
                 header = "Active Repeaters:"
-                footer = f"Total Active Repeaters: {active_repeater_count}"
+                footer = f"Total Active Repeaters: {active_repeater_count}{area_note(category_id)}"
                 await send_long_message(
                     ctx, header, lines, footer, edit_initial_for_first_chunk=True
                 )
@@ -221,7 +223,7 @@ class OfflineRepeatersCommand(lightbulb.SlashCommand, name="offline",
                         pass
 
                 header = "Offline Repeaters:"
-                footer = f"Total Repeaters: {len(lines)}"
+                footer = f"Total Repeaters: {len(lines)}{area_note(category_id)}"
                 await send_long_message(
                     ctx, header, lines, footer, edit_initial_for_first_chunk=True
                 )
@@ -334,7 +336,7 @@ class DuplicateKeysCommand(lightbulb.SlashCommand, name="dupes",
 
                 if lines:
                     header = "Duplicate Repeater Prefixes:"
-                    footer = f"Total Duplicates: {len(lines)}"
+                    footer = f"Total Duplicates: {len(lines)}{area_note(category_id)}"
                     await send_long_message(
                         ctx, header, lines, footer, edit_initial_for_first_chunk=True
                     )
@@ -374,6 +376,7 @@ class ListRemovedCommand(lightbulb.SlashCommand, name="xlist",
             xlist_deferred = True
 
             lines = []
+            category_id = await get_category_id_from_context(ctx)
 
             removed_nodes_file = await get_removed_nodes_file_for_context(ctx)
             if os.path.exists(removed_nodes_file):
@@ -381,7 +384,7 @@ class ListRemovedCommand(lightbulb.SlashCommand, name="xlist",
                     prefix_length = await get_prefix_length_for_context(ctx)
                     with open(removed_nodes_file, 'r') as f:
                         removed_data = json.load(f)
-                        for node in removed_data.get('data', []):
+                        for node in filter_to_category_area(removed_data.get('data', []), category_id):
                             public_key = node.get('public_key', '')[:prefix_length].upper() if node.get('public_key') else ''
                             name = node.get('name', 'Unknown')
                             if public_key and name and node.get('device_role') == 2:
@@ -393,7 +396,7 @@ class ListRemovedCommand(lightbulb.SlashCommand, name="xlist",
 
             if lines:
                 header = "Removed Repeaters:"
-                footer = f"Total Repeaters: {len(lines)}"
+                footer = f"Total Repeaters: {len(lines)}{area_note(category_id)}"
                 await send_long_message(
                     ctx, header, lines, footer, edit_initial_for_first_chunk=True
                 )

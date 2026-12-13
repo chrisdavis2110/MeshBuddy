@@ -278,6 +278,10 @@ will take and data from the LAX topic and place it into files label _socal.json,
 ### Cetgory Section
 Create separate categories in Discord and use the category ID as the section header
 - `map_url`: Optional base URL for map links in **new repeater** Discord alerts for this category. If omitted or empty, `[meshmap] url` is used. Same query string as the global default (`?lat=...&long=...&zoom=10`).
+- `center_lat`, `center_lon`, `radius_miles`: Optional. Limit this category to repeaters within `radius_miles` of this point (decimal degrees). Set all three; if any is missing or invalid, a warning is logged and no limit is applied. Repeaters that don't report a location are always included.
+  - Applies to **new repeater** alerts, the counts in the `repeater_channel_id` channel name, and every command that reads repeaters (`/list`, `/offline`, `/dupes`, `/xlist`, `/phash`, `/open`, `/prefix`, `/reserve`, `/stats`, `/qr`, `/claim`, `/unclaim`, `/owner`, `/remove`).
+  - `/open`, `/prefix` and `/reserve` ignore repeaters outside the area, so a prefix used only outside it counts as available.
+  - Reservations have no location, so `/rlist`, `/release` and reserved prefixes always cover the whole category.
 - `nodes_file`: The name of the nodes file for this section, ie nodes_socal.json
 - `removed_nodes_file`: The name of the removed nodes file for this section, ie removedNodes_socal.json
 - `reserved_nodes_file`: The name of the reserved nodes file for this section, ie reservedNodes_socal.json

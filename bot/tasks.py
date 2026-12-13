@@ -19,7 +19,7 @@ import asyncio
 from datetime import datetime, timedelta
 import hikari
 from bot.core import bot, config, logger, CHECK, WARN, CROSS, RESERVED, purge_semaphore
-from bot.utils import normalize_node, get_removed_nodes_set, get_server_emoji, is_node_removed, get_prefix_length_for_category, get_off_reserved_nodes_file_for_category
+from bot.utils import normalize_node, get_removed_nodes_set, get_server_emoji, is_node_removed, get_prefix_length_for_category, get_off_reserved_nodes_file_for_category, is_in_category_area, filter_to_category_area
 from bot.helpers import check_reserved_repeater_and_add_owner, assign_repeater_owner_role
 from bot.command_history import command_history
 from helpers import load_data_from_json
@@ -87,6 +87,8 @@ async def update_repeater_channel_name():
 
                 # Filter out removed nodes (using category-specific removed file)
                 repeaters = [r for r in repeaters if not is_node_removed(r, removed_nodes_file)]
+                # Same repeaters as /list: only those in the category's area, if it has one
+                repeaters = filter_to_category_area(repeaters, category_id)
 
                 # Categorize repeaters as online/offline based on last_seen
                 now = datetime.now().astimezone()
@@ -277,9 +279,13 @@ async def check_for_new_nodes():
 
         # A key already known in any category of the same guild isn't new. Guilds are
         # independent, so categories in different guilds can share a nodes file.
-        known_by_guild: dict[int, set[str]] = {}
-        for category_id, guild_id in guild_by_category.items():
-            known_by_guild.setdefault(guild_id, set()).update(_known_keys_by_category.get(category_id, ()))
+        # A category whose area excludes the node doesn't count: it never alerted it.
+        def known_in_guild(key: str, node: dict, guild_id: int) -> bool:
+            return any(
+                key in _known_keys_by_category.get(other_id, ()) and is_in_category_area(node, other_id)
+                for other_id, other_guild_id in guild_by_category.items()
+                if other_guild_id == guild_id
+            )
 
         new_nodes = []
         for category_id, category_nodes in current_by_category.items():
@@ -287,9 +293,11 @@ async def check_for_new_nodes():
                 # First successful read of this category: take its nodes as the baseline
                 logger.info(f"Initialized node watcher with {len(category_nodes)} existing nodes for category {category_id}")
                 continue
-            previously_known = known_by_guild[guild_by_category[category_id]]
+            own_known = _known_keys_by_category[category_id]
+            guild_id = guild_by_category[category_id]
             new_nodes.extend(
-                entry for key, entry in category_nodes.items() if key not in previously_known
+                entry for key, entry in category_nodes.items()
+                if key not in own_known and not known_in_guild(key, entry[0], guild_id)
             )
 
         # Record this pass before sending, so a failed send doesn't re-alert;
@@ -307,7 +315,9 @@ async def check_for_new_nodes():
                 guild_id = guild_by_category[category_id]
                 if (guild_id, public_key) in alerted:
                     continue  # same node new in two categories of one guild this pass: alert once
-                alerted.add((guild_id, public_key))
+                in_area = is_in_category_area(node, category_id)
+                if in_area:
+                    alerted.add((guild_id, public_key))
 
                 # Format node information
                 node_name = node.get('name', 'Unknown')
@@ -356,6 +366,10 @@ async def check_for_new_nodes():
                             await assign_repeater_owner_role(user_id, guild_id, category_id)
                         except Exception as e:
                             logger.error(f"Error assigning roles for reserved repeater: {e}")
+
+                    if not in_area:
+                        logger.info(f"New node {prefix} - {node_name} is outside the area of category {category_id} - not alerting")
+                        continue
 
                     try:
                         await bot.rest.create_message(int(messenger_channel_id), content=message)
