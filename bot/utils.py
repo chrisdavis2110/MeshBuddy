@@ -30,6 +30,7 @@ emoji management, and node utilities.
 """
 
 import json
+import math
 import os
 import time
 import logging
@@ -60,6 +61,79 @@ def get_hash_size_for_category(category_id: int | None) -> int:
 def get_prefix_length_for_category(category_id: int | None) -> int:
     """Return prefix length in hex characters for a category."""
     return get_hash_size_for_category(category_id) * 2
+
+def get_area() -> tuple[float, float, float] | None:
+    """Return (center_lat, center_lon, radius_miles) limiting alerts, commands and counts.
+
+    Read from [discord]. None means no limit: the options aren't set, or aren't
+    valid (logged as a warning).
+    """
+    options = ("center_lat", "center_lon", "radius_miles")
+    values = [(config.get("discord", name, fallback=None) or "").strip() for name in options]
+    if not any(values):
+        return None
+    try:
+        lat, lon, radius = (float(value) for value in values)
+        if -90 <= lat <= 90 and -180 <= lon <= 180 and 0 < radius < math.inf:
+            return lat, lon, radius
+    except ValueError:
+        pass
+    logger.warning(
+        "[discord] center_lat, center_lon and radius_miles must all be set to valid numbers - "
+        "not limiting by area"
+    )
+    return None
+
+
+def distance_miles(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Great-circle (haversine) distance between two points in miles."""
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    a = (
+        math.sin((phi2 - phi1) / 2) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
+    )
+    return 2 * 3958.8 * math.asin(math.sqrt(min(1.0, a)))
+
+
+def _is_node_in_area(node: dict, area: tuple[float, float, float] | None) -> bool:
+    """Whether a node is within an area from get_area (None = no limit).
+
+    Nodes that don't report a location always count as in the area, since they can't be ruled out.
+    """
+    if area is None:
+        return True
+    center_lat, center_lon, radius = area
+    location = node.get('location') if isinstance(node, dict) else None
+    if not isinstance(location, dict):
+        return True
+    try:
+        lat = float(location.get('latitude') or 0)
+        lon = float(location.get('longitude') or 0)
+    except (TypeError, ValueError):
+        return True
+    if lat == 0 and lon == 0:
+        return True  # 0,0 means no location
+    return distance_miles(center_lat, center_lon, lat, lon) <= radius
+
+
+def is_in_area(node: dict) -> bool:
+    """Whether a node is within the optional center and radius."""
+    return _is_node_in_area(node, get_area())
+
+
+def filter_to_area(nodes: list) -> list:
+    """Only the nodes within the optional center and radius (all of them if not set)."""
+    area = get_area()
+    return [node for node in nodes if _is_node_in_area(node, area)]
+
+
+def area_note() -> str:
+    """Footer line saying a list is limited to the area ('' if none is set)."""
+    area = get_area()
+    if area is None:
+        return ""
+    return f"\nOnly showing repeaters within {area[2]:g} miles of this region's center, or with no location"
+
 
 async def get_channel_id_from_context(ctx) -> int | None:
     """Get the channel ID from the context where the command was invoked"""
@@ -182,10 +256,19 @@ async def get_owner_file_for_context(ctx) -> str:
 # ============================================================================
 
 async def get_nodes_data_for_context(ctx):
-    """Get nodes data based on the channel where the command was invoked"""
+    """Get nodes data based on the channel where the command was invoked.
+
+    Limited to the configured area (center and radius) if there is one, so every
+    command sees the same nodes. Don't write the result back to the nodes file.
+    """
     channel_id = await get_channel_id_from_context(ctx)
     nodes_file = get_nodes_file_for_channel(channel_id)
-    return load_data_from_json(nodes_file)
+    data = load_data_from_json(nodes_file)
+    if isinstance(data, dict) and isinstance(data.get('data'), list):
+        return {**data, 'data': filter_to_area(data['data'])}
+    if isinstance(data, list):
+        return filter_to_area(data)
+    return data
 
 
 def allowed_byte_aligned_prefix_lengths(channel_prefix_length: int) -> tuple[int, ...]:

@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 import hikari
 
 from bot.core import bot, config, logger, CHECK, WARN, CROSS, RESERVED, known_node_keys
-from bot.utils import normalize_node, get_removed_nodes_set, get_server_emoji, is_node_removed, get_prefix_length_for_channel_id, get_off_reserved_nodes_file_for_channel
+from bot.utils import normalize_node, get_removed_nodes_set, get_server_emoji, is_node_removed, get_prefix_length_for_channel_id, get_off_reserved_nodes_file_for_channel, is_in_area, filter_to_area
 from bot.helpers import check_reserved_repeater_and_add_owner, assign_repeater_owner_role
 from helpers import load_data_from_json
 from node_watcher import run_all_checks_once
@@ -76,6 +76,8 @@ async def update_repeater_channel_name():
 
         # Filter out removed nodes
         repeaters = [r for r in repeaters if not is_node_removed(r, removed_nodes_file)]
+        # Same repeaters as /list: only those in the configured area, if there is one
+        repeaters = filter_to_area(repeaters)
 
         # Categorize repeaters as online/offline based on last_seen
         now = datetime.now().astimezone()
@@ -311,6 +313,10 @@ async def check_for_new_nodes():
                                 await assign_repeater_owner_role(user_id, guild_id)
                         except Exception as e:
                             logger.error(f"Error assigning roles for reserved repeater: {e}")
+
+                    if not is_in_area(node):
+                        logger.info(f"New node {prefix} - {node_name} is outside the configured area - not alerting")
+                        continue
 
                     try:
                         await bot.rest.create_message(messenger_channel_id, content=message)

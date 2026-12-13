@@ -280,6 +280,10 @@ This script can be run manually or as a systemd service on Linux. Add the `--wat
   - `1` → 1 byte prefixes (2 hex chars)
   - `2` → 2 byte prefixes (4 hex chars)
   - `3` → 3 byte prefixes (6 hex chars)
+- `center_lat`, `center_lon`, `radius_miles` (optional): Limit the bot to repeaters within `radius_miles` of this point (decimal degrees). Set all three; if any is missing or invalid, a warning is logged and no limit is applied. Repeaters that don't report a location are always included.
+  - Applies to **new repeater** alerts, the counts in the `repeater_status_channel_id` channel name, and every command that reads repeaters (`/list`, `/offline`, `/dupes`, `/xlist`, `/phash`, `/open`, `/prefix`, `/reserve`, `/stats`, `/qr`, `/claim`, `/unclaim`, `/owner`, `/remove`).
+  - `/open`, `/prefix` and `/reserve` ignore repeaters outside the area, so a prefix used only outside it counts as available.
+  - Reservations have no location, so `/rlist`, `/release` and reserved prefixes are not limited.
 
 ### API Section
 - `api_enabled`: Set to `True` to enable API polling mode

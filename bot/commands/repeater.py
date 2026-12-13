@@ -21,6 +21,7 @@ from bot.utils import (
     get_prefix_length_for_context,
     normalize_node,
     is_node_removed,
+    area_note,
     validate_hex_prefix_for_channel,
     extract_prefix_for_sort
 )
@@ -462,7 +463,7 @@ class PhashCommand(lightbulb.SlashCommand, name="phash",
                 )
                 if c_unknown:
                     msg += f"No hash size reported: **{c_unknown}**\n"
-                msg += f"Total repeaters: **{total}**"
+                msg += f"Total repeaters: **{total}**{area_note()}"
                 await ctx.interaction.edit_initial_response(msg)
                 return
 
@@ -493,7 +494,7 @@ class PhashCommand(lightbulb.SlashCommand, name="phash",
 
             lines.sort(key=extract_prefix_for_sort)
             header = f"Repeaters with {hs}-byte hash size:"
-            footer = f"Total: {len(matched)}"
+            footer = f"Total: {len(matched)}{area_note()}"
             await send_long_message(
                 ctx, header, lines, footer, edit_initial_for_first_chunk=True
             )
