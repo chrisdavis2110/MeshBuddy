@@ -134,8 +134,8 @@ class CheckPrefixCommand(lightbulb.SlashCommand, name="prefix",
     @lightbulb.invoke
     async def invoke(self, ctx: lightbulb.Context):
         """Check if a hex prefix is available and list all nodes with that prefix"""
+        deferred = False
         try:
-
             # Check if hex parameter was provided
             if self.text is None:
                 await ctx.respond("Please provide a hex prefix (e.g., `/prefix A1` or `/prefix A1B2`)", flags=hikari.MessageFlag.EPHEMERAL)
@@ -147,6 +147,10 @@ class CheckPrefixCommand(lightbulb.SlashCommand, name="prefix",
                 await ctx.respond(hex_prefix_or_err, flags=hikari.MessageFlag.EPHEMERAL)
                 return
             hex_prefix = hex_prefix_or_err
+
+            # Acknowledge now: Discord drops the command if nothing is sent within 3 seconds
+            await ctx.defer()
+            deferred = True
 
             # Collect all nodes with this prefix
             active_nodes = []
@@ -247,11 +251,19 @@ class CheckPrefixCommand(lightbulb.SlashCommand, name="prefix",
                 else:
                     message_parts.append(f"{CROSS} {hex_prefix} is **NOT AVAILABLE** (may be in use or removed)")
 
-            message = "\n".join(message_parts)
-            await ctx.respond(message)
+            # May be over Discord's 2000 character limit, so split if needed
+            await send_long_message(
+                ctx, message_parts[0], message_parts[1:], edit_initial_for_first_chunk=True
+            )
         except Exception as e:
             logger.error(f"Error in prefix command: {e}")
-            await ctx.respond("Error checking prefix availability.", flags=hikari.MessageFlag.EPHEMERAL)
+            try:
+                if deferred:
+                    await ctx.interaction.edit_initial_response("Error checking prefix availability.")
+                else:
+                    await ctx.respond("Error checking prefix availability.", flags=hikari.MessageFlag.EPHEMERAL)
+            except Exception:
+                logger.debug("Could not send prefix command error response", exc_info=True)
 
 
 @client.register()
@@ -264,6 +276,7 @@ class RepeaterStatsCommand(lightbulb.SlashCommand, name="stats",
     @lightbulb.invoke
     async def invoke(self, ctx: lightbulb.Context):
         """Get the stats of a repeater"""
+        deferred = False
         try:
             # Check if hex parameter was provided
             if self.text is None:
@@ -279,14 +292,18 @@ class RepeaterStatsCommand(lightbulb.SlashCommand, name="stats",
             plen = len(hex_prefix)
             days = int(self.days) if self.days is not None else 14
 
+            # Acknowledge now: Discord drops the command if nothing is sent within 3 seconds
+            await ctx.defer()
+            deferred = True
+
             data = await get_nodes_data_for_context(ctx)
             if data is None:
-                await ctx.respond("Error retrieving repeater stats.", flags=hikari.MessageFlag.EPHEMERAL)
+                await ctx.interaction.edit_initial_response("Error retrieving repeater stats.")
                 return
 
             contacts = data.get("data", []) if isinstance(data, dict) else data
             if not isinstance(contacts, list):
-                await ctx.respond("Error retrieving repeater stats.", flags=hikari.MessageFlag.EPHEMERAL)
+                await ctx.interaction.edit_initial_response("Error retrieving repeater stats.")
                 return
 
             # Filter to repeaters with matching prefix
@@ -312,7 +329,7 @@ class RepeaterStatsCommand(lightbulb.SlashCommand, name="stats",
                     # Single repeater - show detailed info
                     repeater = repeaters[0]
                     if not isinstance(repeater, dict):
-                        await ctx.respond("Error: Invalid repeater data", flags=hikari.MessageFlag.EPHEMERAL)
+                        await ctx.interaction.edit_initial_response("Error: Invalid repeater data")
                         return
 
                     name = repeater.get('name', 'Unknown')
@@ -332,7 +349,7 @@ class RepeaterStatsCommand(lightbulb.SlashCommand, name="stats",
                         message += f"Hash size: {hash_mode}-byte \n"
                 else:
                     # Multiple repeaters - show summary
-                    message = f"Found {len(repeaters)} repeater(s) with prefix {hex_prefix}:\n\n"
+                    entries = []
                     for i, repeater in enumerate(repeaters, 1):
                         if not isinstance(repeater, dict):
                             continue
@@ -344,11 +361,18 @@ class RepeaterStatsCommand(lightbulb.SlashCommand, name="stats",
                         lon = location.get('longitude', 0)
                         hash_mode = repeater.get('hash_mode')
 
-                        message += f"**#{i}:** {name}\nKey: {public_key}\n{_advert_time_lines(repeater)}Location: {lat}, {lon}\n"
+                        entry = f"**#{i}:** {name}\nKey: {public_key}\n{_advert_time_lines(repeater)}Location: {lat}, {lon}\n"
 
                         if hash_mode is not None:
-                            message += f"Hash size: {hash_mode}-byte\n"
-                        message += "\n"
+                            entry += f"Hash size: {hash_mode}-byte\n"
+                        entries.append(entry)
+
+                    # May be over Discord's 2000 character limit, so split if needed
+                    await send_long_message(
+                        ctx, f"Found {len(repeaters)} repeater(s) with prefix {hex_prefix}:\n", entries,
+                        edit_initial_for_first_chunk=True,
+                    )
+                    return
             else:
                 # No active repeater found - check if it's reserved
                 reserved_nodes_file = await get_reserved_nodes_file_for_context(ctx)
@@ -396,10 +420,16 @@ class RepeaterStatsCommand(lightbulb.SlashCommand, name="stats",
                 else:
                     message = f"No repeater found with prefix {hex_prefix}."
 
-            await ctx.respond(message)
+            await ctx.interaction.edit_initial_response(message)
         except Exception as e:
             logger.error(f"Error in stats command: {e}")
-            await ctx.respond("Error retrieving repeater stats.", flags=hikari.MessageFlag.EPHEMERAL)
+            try:
+                if deferred:
+                    await ctx.interaction.edit_initial_response("Error retrieving repeater stats.")
+                else:
+                    await ctx.respond("Error retrieving repeater stats.", flags=hikari.MessageFlag.EPHEMERAL)
+            except Exception:
+                logger.debug("Could not send stats command error response", exc_info=True)
 
 
 @client.register()

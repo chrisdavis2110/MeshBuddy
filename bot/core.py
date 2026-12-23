@@ -101,6 +101,10 @@ if ALLOWED_CATEGORY_IDS:
 else:
     logger.info("No category sections found in config - commands will work in all channels")
 
+async def get_channel(channel_id: int):
+    """Get a channel from the gateway cache (kept current by Discord events), or over REST if it isn't there."""
+    return bot.cache.get_guild_channel(channel_id) or await bot.rest.fetch_channel(channel_id)
+
 # Category check hook
 @lightbulb.hook(lightbulb.ExecutionSteps.CHECKS, skip_when_failed=True)
 async def category_check(pl: lightbulb.ExecutionPipeline, ctx: lightbulb.Context) -> None:
@@ -111,7 +115,7 @@ async def category_check(pl: lightbulb.ExecutionPipeline, ctx: lightbulb.Context
 
     try:
         # Get the channel where the command was invoked
-        channel = await bot.rest.fetch_channel(ctx.channel_id)
+        channel = await get_channel(ctx.channel_id)
 
         # Get the category ID (parent_id)
         category_id = channel.parent_id
