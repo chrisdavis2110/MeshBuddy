@@ -699,12 +699,27 @@ def _repeater_used_prefix(contact, prefix_length: int) -> str | None:
     return s[:prefix_length]
 
 
+# Last parsed set per removed nodes file: path -> (file signature, set)
+_removed_sets: dict[str, tuple[tuple, set]] = {}
+
+
 def get_removed_nodes_set(removed_nodes_file="removedNodes.json"):
-    """Load removedNodes.json and return a set of (prefix, name) tuples for quick lookup"""
+    """Load removedNodes.json and return a set of (prefix, name) tuples for quick lookup.
+
+    Only parsed again when the file changes, since callers check one node at a
+    time and parsing it for each would block the bot. Don't modify the result.
+    """
     removed_set = set()
 
-    if not os.path.exists(removed_nodes_file):
+    try:
+        st = os.stat(removed_nodes_file)
+    except OSError:
         return removed_set
+    # Taken before reading: a write during the read just means one extra parse next time
+    signature = (st.st_mtime_ns, st.st_size, st.st_ino)
+    cached = _removed_sets.get(removed_nodes_file)
+    if cached and cached[0] == signature:
+        return cached[1]
 
     # Retry logic to handle race conditions when file is being written
     max_retries = 3
@@ -736,6 +751,7 @@ def get_removed_nodes_set(removed_nodes_file="removedNodes.json"):
                     node_name = node.get('name', '').strip()
                     if node_prefix and node_name:
                         removed_set.add((node_prefix, node_name))
+                _removed_sets[removed_nodes_file] = (signature, removed_set)
                 return removed_set  # Success
 
         except json.JSONDecodeError as e:
